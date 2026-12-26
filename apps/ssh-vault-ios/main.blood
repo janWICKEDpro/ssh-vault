@@ -26,9 +26,70 @@ priv fn close_session(handle: u64) -> bool {
     std.hot.try_box_drop<Session>(handle)
 }
 
+/// Replaces the focused single-line field's entire contents with the full-string snapshot
+/// delivered by UIKit's hidden `UITextField` (`UI_EV_COMMIT` / `UI_EV_PREEDIT`).
+///
+/// UIKit always sends `_input.text` in full on every keystroke, paste, composition step,
+/// and backspace — never an incremental delta — so routing it as `ui.Input.Commit` would
+/// insert the whole string at the caret (duplicating prior characters) and ignore `""`
+/// (breaking backspace to empty).
+priv fn replace_focused_field(
+    mut s: Session,
+    utf8: str,
+    now_ns: u64,
+) {
+    let focus = s.surface.window.eph.focus
+    if focus.is_none() { return }
+    let .Some(f) = ui.engine.current_field(s.surface.window, focus) else { return }
+    if !(f.kind is .SingleLine) || f.read_only { return }
+
+    if s.surface.window.eph.clear_preedit() {
+        s.surface.window.pending = s.surface.window.pending.join(.Paint)
+    }
+
+    let cur_len = f.value_len.to_u64()
+    let clean = ui.field_single_line(utf8)
+    if clean.len() == 0u64 {
+        if cur_len == 0u64 { return }
+        // `FieldOperation.Commit` ignores empty text; delete the entire `[0..cur_len]`
+        // span with `.Backspace` so backspacing the final character clears the field.
+        let clear_change = ui.FieldChange {
+            operation: .Backspace,
+            selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
+            text: "",
+            time_ns: now_ns,
+            basis: .Some(f.text_rev),
+        }
+        let _ = s.surface.window.edit_field_with(
+            mut s.model,
+            f.id,
+            clear_change,
+            vault.ui.draw,
+            vault.ui.on,
+        )
+        return
+    }
+
+    let replace_change = ui.FieldChange {
+        operation: .Commit,
+        selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
+        text: move clean,
+        time_ns: now_ns,
+        basis: .Some(f.text_rev),
+    }
+    let _ = s.surface.window.edit_field_with(
+        mut s.model,
+        f.id,
+        replace_change,
+        vault.ui.draw,
+        vault.ui.on,
+    )
+}
+
 priv fn dispatch_text_if_ime(
     mut s: Session,
     kind: u32,
+    now_ns: u64,
     text: [u8],
 ) -> bool {
     if kind != ui.engine.EV_COMMIT && kind != ui.engine.EV_PREEDIT {
@@ -37,12 +98,7 @@ priv fn dispatch_text_if_ime(
     let utf8 = std.text.from_utf8_slice(text) catch {
         std.Malformed { .. } => return true
     }
-    let input = if kind == ui.engine.EV_PREEDIT {
-        ui.Input.Preedit { text: utf8 }
-    } else {
-        ui.Input.Commit { text: utf8, composed: false }
-    }
-    s.surface.window.input_with(mut s.model, input, vault.ui.draw, vault.ui.on)
+    replace_focused_field(mut s, utf8, now_ns)
     true
 }
 
@@ -61,7 +117,7 @@ priv fn route_event(
     } else {
         s.surface.window.prefer(.Full)
     }
-    if !dispatch_text_if_ime(mut s, kind, text) {
+    if !dispatch_text_if_ime(mut s, kind, now_ns, text) {
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
         ui.ios.route_with(mut s.surface.window, mut s.model, ev, vault.ui.draw, vault.ui.on)
     }
@@ -132,8 +188,12 @@ pub fn blood_ios_event(
 
     if kind == ui.engine.EV_TICK
         || kind == ui.engine.EV_RESIZE
+        || kind == ui.engine.EV_UP
+        || kind == ui.engine.EV_KEY
         || kind == ui.engine.EV_COMMIT
         || kind == ui.engine.EV_PREEDIT
+        || kind == ui.ios.EV_SELECT
+        || kind == ui.engine.EV_A11Y_ACTION
     {
         s.surface.shell.core.theme = s.model.ui_theme()
         provide { ui.WindowHost } {

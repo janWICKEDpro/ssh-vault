@@ -711,6 +711,10 @@ static int32_t fixedPt(CGFloat x) {
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(nullable UIPressesEvent *)event {
+    if (_input.isFirstResponder && _input.markedTextRange) {
+        [super pressesBegan:presses withEvent:event];
+        return;
+    }
     UIKey *key = presses.anyObject.key;
     if (key && (key.keyCode == UIKeyboardHIDUsageKeyboardEscape ||
                 key.keyCode == UIKeyboardHIDUsageKeyboardTab ||
