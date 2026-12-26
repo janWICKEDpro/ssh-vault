@@ -18,7 +18,7 @@ priv fn step_and_lint(
     let findings = ui.lint_layout(scene, ui.LayoutLintConfig.strict())
     if !findings.is_empty() {
         for f in findings {
-            dbg(f)
+            dbg(f.detail)
         }
     }
     assert findings.is_empty()
