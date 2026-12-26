@@ -15,7 +15,7 @@ priv struct Session {
 
 priv fn open_session(snapshot: [u8], kdf: vault.KdfConfig) -> u64 {
     let model = vault.ui.Model.from_snapshot_bytes(snapshot, kdf)
-    let surface = ui.ios.Surface.new<vault.ui.Msg>(256u64, model.theme)
+    let surface = ui.ios.Surface.new<vault.ui.Msg>(256u64, model.ui_theme())
     std.hot.box_new<Session>(Session { model, surface })
 }
 

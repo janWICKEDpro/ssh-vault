@@ -334,14 +334,6 @@ pub fn sync_badge_tone(mode: vault.sync.Mode) -> ui.kit.BadgeTone {
     }
 }
 
-/// Legacy helper kept during transition to `palette_for`.
-pub fn palette(theme: ui.tokens.Theme) -> ui.Theme {
-    match theme {
-        .Dark => ui.Theme.dark(),
-        .Light => ui.Theme.light(),
-    }
-}
-
 /// Shortens an OpenSSH SHA-256 fingerprint for compact mobile key rows.
 pub fn compact_fingerprint(fp: str) -> str {
     if fp.len() <= 26u64 { return fp.clone() }

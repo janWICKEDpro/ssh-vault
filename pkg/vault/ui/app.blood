@@ -1,12 +1,14 @@
-/// Shared mobile SSH key vault UI state machine, declarative `draw`, and effectful `apply`.
+/// Shared mobile SSH key vault UI state machine, pure reducer (`on`), and deferred crypto
+/// interpreter (`flush_ops`).
 ///
 /// Screens:
-/// - `Locked`: passphrase entry to create a new encrypted vault or unlock an existing one.
-/// - `Keys`: filterable list of generated SSH keys showing assigned role badges, fingerprints,
-///   and one-tap Copy and Native Share buttons.
-/// - `Generate`: guided Ed25519 key generator with preset or custom role assignment.
-/// - `Detail`: full OpenSSH public key inspection, role reassignment, Copy, Native Share, and
-///   guarded Delete confirmation.
+/// - `Locked`: minimal passphrase gate to create or unlock the encrypted device vault.
+/// - `Keys`: Tailscale/Rex-inspired grouped key list with direct Share, Copy, Delete, role
+///   filters, and a floating iOS Liquid Glass bar / Android Material 3 Extended FAB.
+/// - `Generate`: fast key generator where specifying a key name and clicking Generate creates
+///   an Ed25519 key in the encrypted vault (with optional role preset or custom role).
+/// - `Detail`: full OpenSSH public key preview, fingerprint, role reassignment, Share, and Delete.
+/// - `Appearance`: Light/Dark mode switcher with 3 curated themes per mode (6 total).
 namespace vault.ui
 
 /// Active mobile navigation screen.
@@ -16,6 +18,7 @@ pub enum Screen {
     Keys,
     Generate,
     Detail { key_id: str, confirm_delete: bool = false },
+    Appearance { return_to_keys: bool = false },
 }
 
 /// Role filter applied on the main keys list.
@@ -25,14 +28,18 @@ pub enum RoleFilter {
     Only { role: vault.Role },
 }
 
-/// Messages emitted by buttons, text fields, role chips, and keyboard shortcuts.
+/// Messages emitted by buttons, text fields, chips, and platform chrome.
 @derive(Eq, Show)
 pub enum Msg {
     PassphraseChanged(str),
     UnlockOrCreateVault,
     RequestBiometric,
     LockVault,
-    ToggleTheme,
+    OpenAppearance,
+    CloseAppearance,
+    SelectThemeMode(ThemeMode),
+    SelectThemeVariant(ThemeVariant),
+    SelectPlatformStyle(PlatformStyle),
     FilterRole(RoleFilter),
     OpenGenerate,
     CancelGenerate,
@@ -46,19 +53,12 @@ pub enum Msg {
     ReassignRole { key_id: str, role: vault.Role },
     CopyPublicKey(str),
     SharePublicKey(str),
+    RequestInlineDelete(str),
+    CancelInlineDelete,
     PromptDelete(str),
     CancelDelete,
     ConfirmDelete(str),
     DismissBanner,
-}
-
-/// Serializable UI snapshot stored across mobile Activity/UIViewController lifecycle events.
-/// Never persists the unlocked passphrase or plaintext secrets; only safe encrypted envelope bytes
-/// and display preferences cross process snapshots.
-@derive(Eq, std.Json)
-pub struct Snapshot {
-    pub dark_theme: bool = true,
-    pub sealed_envelope_b64: str = "",
 }
 
 /// Deferred cryptographic or clock-dependent vault operation requested by pure `on` and
@@ -71,13 +71,21 @@ pub enum VaultOp {
     ConfirmDelete { key_id: str },
 }
 
-/// Complete mobile application model.
-///
-/// Private key seeds remain sealed inside `doc.keys[i].sealed_private` even while unlocked;
-/// locking clears `doc`, `passphrase_input`, and `active_passphrase` immediately.
+/// Serializable UI snapshot stored across mobile Activity/UIViewController lifecycle events.
+/// Never persists passphrases or plaintext secrets; only safe encrypted envelope bytes and
+/// appearance choices cross process snapshots.
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    pub theme_choice: ThemeChoice = ThemeChoice {},
+    pub sealed_envelope_b64: str = "",
+}
+
+/// Complete mobile application model shared identically by iOS and Android hosts.
 pub struct Model {
     pub screen: Screen = .Locked,
-    pub theme: ui.tokens.Theme = .Dark,
+    pub platform: PlatformStyle = .IosLiquidGlass,
+    pub theme_choice: ThemeChoice = ThemeChoice {},
+    pub insets: SafeInsets = SafeInsets {},
     pub kdf: vault.KdfConfig = vault.KdfConfig.mobile_default(),
     /// Base64-encoded encrypted `SSHV` envelope synced with device storage.
     pub sealed_envelope_b64: str = "",
@@ -88,20 +96,22 @@ pub struct Model {
     pub sync_status: vault.sync.Status = vault.sync.Status {},
     /// Active role filter in the keys list.
     pub filter: RoleFilter = .All,
-    /// Passphrase field input on the lock screen (cleared on lock).
+    /// Optional key ID currently showing inline Delete confirmation directly in the Keys list.
+    pub pending_delete_id: Option<str> = .None,
+    /// Passphrase field input on the lock screen (cleared on unlock/lock).
     pub passphrase_input: str = "",
     /// Active passphrase kept strictly in-memory while unlocked so newly generated keys can
-    /// derive the per-key wrapping key and reseal the envelope; wiped on `LockVault`.
+    /// derive the per-key wrapping key and reseal the envelope; cleared on `LockVault`.
     priv active_passphrase: str = "",
     /// Draft fields for the Generate Key sheet.
     pub draft_label: str = "",
     pub draft_comment: str = "",
     pub draft_role: vault.Role = .Personal,
     pub draft_custom_role: str = "",
-    /// Inline status or error banner shown at the top of the current view.
+    /// Inline status or error banner shown below the top bar.
     pub banner: str = "",
     pub banner_is_error: bool = false,
-    /// Monotonic dirty counter used by mobile hosts to decide when to write a lifecycle snapshot.
+    /// Dirty flag read by mobile hosts to decide when to write a lifecycle snapshot.
     pub snapshot_dirty: bool = false,
     /// Outbound platform actions drained by Swift (iOS) or Kotlin (Android).
     pub actions: vault.platform.ActionQueue = vault.platform.ActionQueue.new(),
@@ -109,14 +119,19 @@ pub struct Model {
     pub pending_ops: Vec<VaultOp> = [],
 }
 
-/// Creates a fresh locked [[Model]] configured with `kdf`.
-pub fn Model.new(kdf: vault.KdfConfig) -> Model {
-    Model { kdf }
+/// Creates a fresh locked [[Model]] configured for `platform` and `kdf`.
+pub fn Model.new_for(platform: PlatformStyle, kdf: vault.KdfConfig) -> Model {
+    Model { platform, kdf }
 }
 
-/// Restores a locked [[Model]] from a previously persisted JSON [[Snapshot]] buffer.
-pub fn Model.from_snapshot_bytes(bytes: [u8], kdf: vault.KdfConfig) -> Model {
-    let m = Model.new(kdf)
+/// Creates a fresh locked [[Model]] defaulting to `IosLiquidGlass`.
+pub fn Model.new(kdf: vault.KdfConfig) -> Model {
+    Model.new_for(.IosLiquidGlass, kdf)
+}
+
+/// Restores a locked [[Model]] for `platform` from a persisted JSON [[Snapshot]] buffer.
+pub fn Model.from_snapshot_for(bytes: [u8], platform: PlatformStyle, kdf: vault.KdfConfig) -> Model {
+    let m = Model.new_for(platform, kdf)
     if bytes.len() == 0u64 { return m }
     let text = std.text.from_utf8_slice(bytes) catch {
         std.Malformed { .. } => return m
@@ -124,18 +139,49 @@ pub fn Model.from_snapshot_bytes(bytes: [u8], kdf: vault.KdfConfig) -> Model {
     let snap = std.json.decode<Snapshot>(text) catch {
         std.json.Bad { .. } => return m
     }
-    m.theme = if snap.dark_theme { .Dark } else { .Light }
+    m.theme_choice = snap.theme_choice
     m.sealed_envelope_b64 = snap.sealed_envelope_b64
     m
+}
+
+/// Restores a locked [[Model]] from `bytes` using the default platform style.
+pub fn Model.from_snapshot_bytes(bytes: [u8], kdf: vault.KdfConfig) -> Model {
+    Model.from_snapshot_for(bytes, .IosLiquidGlass, kdf)
 }
 
 /// Serializes safe lifecycle state (never passphrases or plaintext keys) to UTF-8 JSON bytes.
 pub fn Model.to_snapshot_bytes(m: Model) -> Vec<u8> {
     let snap = Snapshot {
-        dark_theme: m.theme is .Dark,
+        theme_choice: m.theme_choice,
         sealed_envelope_b64: m.sealed_envelope_b64.clone(),
     }
     std.bytes.of_str(std.json.encode(snap))
+}
+
+/// Active `ui.tokens.Theme` brightness token derived from `m.theme_choice`.
+pub fn Model.ui_theme(m: Model) -> ui.tokens.Theme {
+    m.theme_choice.ui_theme()
+}
+
+/// Active semantic [[Palette]] for `m`.
+pub fn Model.palette(m: Model) -> Palette {
+    palette_for(m.theme_choice.active())
+}
+
+/// Updates system-bar / safe-area insets; returns `true` when the insets changed.
+pub fn Model.set_insets(mut m: Model, insets: SafeInsets) -> bool {
+    if m.insets == insets { return false }
+    m.insets = insets
+    true
+}
+
+/// Aligns Light/Dark mode with OS appearance changes while preserving each mode's theme pick.
+pub fn Model.set_system_dark(mut m: Model, is_dark: bool) -> bool {
+    let want = if is_dark { ThemeMode.Dark } else { ThemeMode.Light }
+    if m.theme_choice.mode == want { return false }
+    m.theme_choice = m.theme_choice.with_mode(want)
+    m.snapshot_dirty = true
+    true
 }
 
 /// Loads raw encrypted `SSHV` vault bytes from device storage into a locked model.
@@ -158,19 +204,21 @@ pub fn Model.is_unlocked(m: Model) -> bool {
     m.doc is .Some(_)
 }
 
-/// Sets an informational toast/banner message.
+/// Whether an inner screen is open and Back / Escape should close it rather than exit the app.
+pub fn Model.can_navigate_back(m: Model) -> bool {
+    m.screen is .Generate | .Detail { .. } | .Appearance { .. }
+}
+
 priv fn set_notice(mut m: Model, text: str) {
     m.banner = text.clone()
     m.banner_is_error = false
 }
 
-/// Sets an error banner message.
 priv fn set_error(mut m: Model, text: str) {
     m.banner = text.clone()
     m.banner_is_error = true
 }
 
-/// Re-seals `m.doc` into `m.sealed_envelope_b64` and enqueues a native persistence action.
 priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Error } {
     let .Some(doc) = m.doc else {
         fail vault.Error.new(.VaultLocked, "vault is locked")
@@ -194,7 +242,6 @@ priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Erro
     m.actions.push(.SaveVaultEnvelope { envelope_b64: b64 })
 }
 
-/// Finds a key by its exact `KeyId.value` in the currently unlocked document.
 priv fn find_unlocked_key(m: Model, key_id: str) -> Option<vault.KeyRecord> {
     let .Some(doc) = m.doc else { return .None }
     for k in doc.keys {
@@ -205,7 +252,6 @@ priv fn find_unlocked_key(m: Model, key_id: str) -> Option<vault.KeyRecord> {
     .None
 }
 
-/// Resolves the draft role, falling back to `draft_custom_role` when non-empty.
 priv fn resolve_draft_role(m: Model) -> vault.Role fails { vault.Error } {
     let custom = m.draft_custom_role.trim()
     if !custom.is_empty() {
@@ -214,18 +260,35 @@ priv fn resolve_draft_role(m: Model) -> vault.Role fails { vault.Error } {
     m.draft_role.clone()
 }
 
-/// Pure UI reducer (`from {}`) compatible with `ui.App<Msg>`, `ui.ios.route_with`,
-/// `ui.android.route_with`, and `ui.Scene.input_with`. Pure navigation, input edits, locking,
-/// and Copy/Share actions apply immediately; cryptographic operations queue into `m.pending_ops`
-/// for [[flush_ops]].
+/// Pure UI reducer (`from {}`) compatible with `ui.ios.route_with`, `ui.android.route_with`,
+/// and `ui.Scene.input_with`.
 pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .PassphraseChanged(val) => {
             m.passphrase_input = val
         }
-        .ToggleTheme => {
-            m.theme = if m.theme is .Dark { .Light } else { .Dark }
+        .OpenAppearance => {
+            let return_to_keys = m.is_unlocked()
+            m.pending_delete_id = .None
+            m.screen = .Appearance { return_to_keys }
+        }
+        .CloseAppearance => {
+            let back_keys = match m.screen {
+                .Appearance { return_to_keys } => return_to_keys && m.is_unlocked(),
+                _ => m.is_unlocked(),
+            }
+            m.screen = if back_keys { .Keys } else { .Locked }
+        }
+        .SelectThemeMode(mode) => {
+            m.theme_choice = m.theme_choice.with_mode(mode)
             m.snapshot_dirty = true
+        }
+        .SelectThemeVariant(variant) => {
+            m.theme_choice = m.theme_choice.with_variant(variant)
+            m.snapshot_dirty = true
+        }
+        .SelectPlatformStyle(style) => {
+            m.platform = style
         }
         .DismissBanner => {
             m.banner = ""
@@ -246,6 +309,7 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.draft_label = ""
             m.draft_comment = ""
             m.draft_custom_role = ""
+            m.pending_delete_id = .None
             m.filter = .All
             m.pending_ops.clear()
             m.screen = .Locked
@@ -253,13 +317,15 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .FilterRole(next_filter) => {
             m.filter = next_filter
+            m.pending_delete_id = .None
         }
         .OpenGenerate => {
             if !m.is_unlocked() { return move cmds }
             m.draft_label = ""
             m.draft_comment = ""
-            m.draft_role = .Work
+            m.draft_role = .Personal
             m.draft_custom_role = ""
+            m.pending_delete_id = .None
             m.banner = ""
             m.screen = .Generate
         }
@@ -285,11 +351,13 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .OpenDetail(key_id) => {
             if find_unlocked_key(m, key_id) is .Some(_) {
+                m.pending_delete_id = .None
                 m.screen = .Detail { key_id, confirm_delete: false }
                 m.banner = ""
             }
         }
         .BackToKeys => {
+            m.pending_delete_id = .None
             m.screen = .Keys
             m.banner = ""
         }
@@ -321,6 +389,12 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             })
             set_notice(mut m, "Sharing public key for ${rec.label}")
         }
+        .RequestInlineDelete(key_id) => {
+            m.pending_delete_id = .Some(key_id)
+        }
+        .CancelInlineDelete => {
+            m.pending_delete_id = .None
+        }
         .PromptDelete(key_id) => {
             m.screen = .Detail { key_id, confirm_delete: true }
         }
@@ -330,6 +404,7 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             }
         }
         .ConfirmDelete(key_id) => {
+            m.pending_delete_id = .None
             m.pending_ops.push(.ConfirmDelete { key_id })
         }
     }
@@ -337,7 +412,6 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 }
 
 /// Runs any deferred cryptographic or clock-dependent [[VaultOp]]s queued by pure [[on]].
-/// Returns `true` when at least one operation ran so callers can invalidate the scene.
 pub fn flush_ops(mut m: Model) -> bool needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
     if m.pending_ops.is_empty() { return false }
     let ops = std.mem.replace<Vec<VaultOp>>(mut m.pending_ops, [])
@@ -406,7 +480,7 @@ priv fn run_vault_op(
                 m.snapshot_dirty = true
                 m.actions.push(.SaveVaultEnvelope { envelope_b64: b64 })
                 m.actions.push(.HapticSuccess)
-                set_notice(mut m, "Encrypted vault created on device")
+                set_notice(mut m, "Encrypted vault created")
             }
         }
         .GenerateKey => {
@@ -462,7 +536,7 @@ priv fn run_vault_op(
             m.draft_label = ""
             m.draft_comment = ""
             m.draft_custom_role = ""
-            m.screen = .Detail { key_id: generated.id.value.clone(), confirm_delete: false }
+            m.screen = .Keys
             m.actions.push(.HapticSuccess)
             set_notice(mut m, "Generated ${generated.label} (${generated.role.label()})")
         }
@@ -486,7 +560,7 @@ priv fn run_vault_op(
                     return
                 }
             }
-            set_notice(mut m, "Role set to ${updated.role.label()}")
+            set_notice(mut m, "Role updated to ${updated.role.label()}")
         }
         .ConfirmDelete { key_id } => {
             let .Some(doc) = std.mem.replace(mut m.doc, .None) else { return }
@@ -509,13 +583,12 @@ priv fn run_vault_op(
                 }
             }
             m.screen = .Keys
-            set_notice(mut m, "Removed key ${removed.label}")
+            set_notice(mut m, "Deleted ${removed.label}")
         }
     }
 }
 
-/// Convenience helper for tests and scripts: applies one [[Msg]] and immediately flushes any
-/// queued [[VaultOp]]s.
+/// Applies one [[Msg]] and immediately flushes any queued [[VaultOp]]s.
 pub fn apply(
     mut m: Model,
     move msg: Msg,
@@ -524,507 +597,4 @@ pub fn apply(
     let next_cmds = on(mut m, move msg, move cmds)
     let _ = flush_ops(mut m)
     move next_cmds
-}
-
-/// Shared declarative UI entry point rendered on iOS, Android, and headless tests.
-pub fn draw(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let root_st = v.style(ui.Style {
-        bg: .Some(t.bg)
-        pad: ui.Insets.xy(16.0, 18.0)
-    })
-
-    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: root_st }) { mut v =>
-        draw_top_bar(s, mut v)
-        if !s.banner.is_empty() {
-            draw_banner(s, mut v)
-        }
-        match s.screen {
-            .Locked => draw_locked_screen(s, mut v),
-            .Keys => draw_keys_screen(s, mut v),
-            .Generate => draw_generate_screen(s, mut v),
-            .Detail { key_id, confirm_delete } => draw_detail_screen(s, key_id, confirm_delete, mut v),
-        }
-    }
-}
-
-priv fn draw_top_bar(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
-        color: .Some(t.text)
-    })
-    v.row("topbar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        v.text("app_title", "SSH Vault", title_st)
-        ui.kit.badge(mut v, "sync_pill", s.sync_status.mode.label(), sync_badge_tone(s.sync_status.mode), s.theme)
-        v.space()
-        let theme_label = if s.theme is .Dark { "Light" } else { "Dark" }
-        ui.kit.button(
-            mut v,
-            "theme_toggle",
-            theme_label,
-            ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
-            s.theme,
-            .ToggleTheme,
-        )
-        if s.is_unlocked() {
-            ui.kit.button(
-                mut v,
-                "lock_btn",
-                "Lock",
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
-                s.theme,
-                .LockVault,
-            )
-        }
-    }
-}
-
-priv fn draw_banner(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let tone = if s.banner_is_error { ui.kit.BadgeTone.Danger } else { ui.kit.BadgeTone.Ok }
-    let label = if s.banner_is_error { "Error" } else { "Saved" }
-    let msg_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-        color: .Some(t.text)
-    })
-    ui.kit.card_toned(mut v, "banner", .Subtle, s.theme) { mut v =>
-        v.row("banner_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            ui.kit.badge(mut v, "banner_tag", label, tone, s.theme)
-            v.text("banner_text", s.banner, msg_st)
-            v.space()
-            ui.kit.button(
-                mut v,
-                "banner_close",
-                "Dismiss",
-                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
-                s.theme,
-                .DismissBanner,
-            )
-        }
-    }
-}
-
-priv fn draw_locked_screen(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
-        color: .Some(t.muted)
-    })
-    let field_st = v.style(ui.Style {
-        bg: .Some(t.bg)
-        border_w: 1.0
-        border: .Some(t.border)
-        radius: 8.0
-        pad: ui.Insets.xy(12.0, 8.0)
-        color: .Some(t.text)
-    })
-
-    let heading = if s.has_existing_vault() { "Unlock your vault" } else { "Create encrypted vault" }
-    let subtitle = if s.has_existing_vault() {
-        "Private keys stay encrypted with Argon2id and ChaCha20-Poly1305."
-    } else {
-        "Set a passphrase to protect SSH private keys stored on this device."
-    }
-    let cta = if s.has_existing_vault() { "Unlock Vault" } else { "Create Vault" }
-
-    ui.kit.card_titled(mut v, "lock_card", heading, subtitle, .Elevated, s.theme) { mut v =>
-        v.text("pass_label", "Vault passphrase", muted_st)
-        v.field(
-            "pass_field",
-            "Passphrase",
-            s.passphrase_input,
-            ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: field_st },
-            |move val| { .PassphraseChanged(move val) },
-        )
-        ui.kit.button(
-            mut v,
-            "unlock_submit",
-            cta,
-            ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 10.0, fill: true },
-            s.theme,
-            .UnlockOrCreateVault,
-        )
-        if s.has_existing_vault() {
-            ui.kit.button(
-                mut v,
-                "biometric_btn",
-                "Use Biometrics",
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 10.0, fill: true },
-                s.theme,
-                .RequestBiometric,
-            )
-        }
-    }
-}
-
-priv fn draw_keys_screen(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-        color: .Some(t.muted)
-    })
-    let mono_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
-        color: .Some(t.muted)
-    })
-    let key_title_st = v.style(ui.Style {
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
-        color: .Some(t.text)
-    })
-
-    let .Some(doc) = s.doc else { return }
-
-    v.row("keys_header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-        ui.kit.section_heading(mut v, "keys_heading", "SSH Keys (${doc.keys.len()})", s.theme)
-        v.space()
-        ui.kit.button(
-            mut v,
-            "new_key_btn",
-            "Generate Key",
-            ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0 },
-            s.theme,
-            .OpenGenerate,
-        )
-    }
-
-    // Role filter bar
-    v.row("role_filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-        let all_kind = if s.filter is .All { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-        ui.kit.button(
-            mut v,
-            "filter_all",
-            "All",
-            ui.kit.ButtonStyle { kind: all_kind, size: .Sm },
-            s.theme,
-            .FilterRole(.All),
-        )
-        let presets = vault.Role.presets()
-        for i in 0..presets.len() {
-            let r = presets[i].clone()
-            let active = match s.filter {
-                .All => false,
-                .Only { role } => role == r,
-            }
-            let kind = if active { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-            ui.kit.button(
-                mut v,
-                "filter_${r.slug()}",
-                r.label(),
-                ui.kit.ButtonStyle { kind, size: .Sm },
-                s.theme,
-                .FilterRole(.Only { role: r }),
-            )
-        }
-    }
-
-    v.scroll("keys_scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-        let shown: u64 = 0u64
-        for i in 0..doc.keys.len() {
-            let rec = doc.keys[i]
-            let matches_filter = match s.filter {
-                .All => true,
-                .Only { role } => rec.role == role,
-            }
-            if !matches_filter { continue }
-            shown += 1u64
-
-            ui.kit.card_toned(mut v, "key_${rec.id.value}", .Default, s.theme) { mut v =>
-                v.row("card_top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                    v.text("label", rec.label, key_title_st)
-                    ui.kit.badge(mut v, "role", rec.role.label(), role_badge_tone(rec.role), s.theme)
-                    v.space()
-                    v.text("alg", rec.algorithm.display_name(), muted_st)
-                }
-                v.text("fp", compact_fingerprint(rec.fingerprint), mono_st)
-                v.row("card_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    ui.kit.button(
-                        mut v,
-                        "copy",
-                        "Copy Public Key",
-                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
-                        s.theme,
-                        .CopyPublicKey(rec.id.value.clone()),
-                    )
-                    ui.kit.button(
-                        mut v,
-                        "share",
-                        "Share",
-                        ui.kit.ButtonStyle { kind: .Primary, size: .Sm },
-                        s.theme,
-                        .SharePublicKey(rec.id.value.clone()),
-                    )
-                    v.space()
-                    ui.kit.button(
-                        mut v,
-                        "inspect",
-                        "Details",
-                        ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
-                        s.theme,
-                        .OpenDetail(rec.id.value.clone()),
-                    )
-                }
-            }
-        }
-        if shown == 0u64 {
-            let empty_title = if doc.keys.is_empty() { "No SSH keys yet" } else { "No keys match this role" }
-            let empty_sub = if doc.keys.is_empty() {
-                "Generate an Ed25519 key on this device and assign its role."
-            } else {
-                "Switch the filter back to All or generate a key for this role."
-            }
-            ui.kit.card_titled(mut v, "empty_card", empty_title, empty_sub, .Outlined, s.theme) { mut v =>
-                ui.kit.button(
-                    mut v,
-                    "empty_gen",
-                    "Generate First Key",
-                    ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0 },
-                    s.theme,
-                    .OpenGenerate,
-                )
-            }
-        }
-    }
-}
-
-priv fn draw_generate_screen(s: Model, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-        color: .Some(t.muted)
-    })
-    let field_st = v.style(ui.Style {
-        bg: .Some(t.bg)
-        border_w: 1.0
-        border: .Some(t.border)
-        radius: 8.0
-        pad: ui.Insets.xy(12.0, 8.0)
-        color: .Some(t.text)
-    })
-
-    v.scroll("gen_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        ui.kit.card_titled(
-            mut v,
-            "gen_card",
-            "Generate SSH Key",
-            "Creates an Ed25519 keypair and encrypts the private seed inside the vault.",
-            .Elevated,
-            s.theme,
-        ) { mut v =>
-            v.text("lbl_h", "Key label", muted_st)
-            v.field(
-                "draft_label",
-                "Key label",
-                s.draft_label,
-                ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: field_st },
-                |move val| { .DraftLabelChanged(move val) },
-            )
-
-            v.text("role_h", "Assign role", muted_st)
-            v.row("role_row_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 0..3u64 {
-                    let r = presets[i].clone()
-                    let selected = s.draft_custom_role.trim().is_empty() && s.draft_role == r
-                    let kind = if selected { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-                    ui.kit.button(
-                        mut v,
-                        "pick_${r.slug()}",
-                        r.label(),
-                        ui.kit.ButtonStyle { kind, size: .Sm },
-                        s.theme,
-                        .SelectDraftRole(r),
-                    )
-                }
-            }
-            v.row("role_row_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 3..presets.len() {
-                    let r = presets[i].clone()
-                    let selected = s.draft_custom_role.trim().is_empty() && s.draft_role == r
-                    let kind = if selected { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-                    ui.kit.button(
-                        mut v,
-                        "pick_${r.slug()}",
-                        r.label(),
-                        ui.kit.ButtonStyle { kind, size: .Sm },
-                        s.theme,
-                        .SelectDraftRole(r),
-                    )
-                }
-            }
-
-            v.text("custom_role_h", "Or enter a custom role", muted_st)
-            v.field(
-                "draft_custom_role",
-                "Custom role",
-                s.draft_custom_role,
-                ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: field_st },
-                |move val| { .DraftCustomRoleChanged(move val) },
-            )
-
-            v.text("comment_h", "OpenSSH comment (optional)", muted_st)
-            v.field(
-                "draft_comment",
-                "Comment",
-                s.draft_comment,
-                ui.FieldSpec { w: .Fill, h: .Fixed(38.0), style: field_st },
-                |move val| { .DraftCommentChanged(move val) },
-            )
-
-            ui.kit.divider_h(mut v, "gen_div", s.theme)
-            v.row("gen_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                ui.kit.button(
-                    mut v,
-                    "gen_cancel",
-                    "Cancel",
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 },
-                    s.theme,
-                    .CancelGenerate,
-                )
-                v.space()
-                ui.kit.button(
-                    mut v,
-                    "gen_submit",
-                    "Generate Key",
-                    ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0 },
-                    s.theme,
-                    .SubmitGenerate,
-                )
-            }
-        }
-    }
-}
-
-priv fn draw_detail_screen(s: Model, key_id: str, confirm_delete: bool, mut v: ui.View<Msg>) {
-    let t = palette(s.theme)
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-        color: .Some(t.muted)
-    })
-    let mono_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
-        color: .Some(t.text)
-    })
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
-        color: .Some(t.text)
-    })
-
-    let .Some(rec) = find_unlocked_key(s, key_id) else {
-        ui.kit.button(mut v, "missing_back", "Back to Keys", ui.kit.ButtonStyle { kind: .Secondary }, s.theme, .BackToKeys)
-        return
-    }
-
-    v.scroll("detail_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
-        v.row("detail_nav", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            ui.kit.button(
-                mut v,
-                "detail_back",
-                "Back",
-                ui.kit.ButtonStyle { kind: .Ghost, size: .Sm },
-                s.theme,
-                .BackToKeys,
-            )
-            v.space()
-            ui.kit.badge(mut v, "detail_role", rec.role.label(), role_badge_tone(rec.role), s.theme)
-        }
-
-        ui.kit.card_toned(mut v, "detail_card", .Elevated, s.theme) { mut v =>
-            v.text("detail_title", rec.label, title_st)
-            v.text("detail_alg", "${rec.algorithm.display_name()}  |  rev ${rec.revision}", muted_st)
-            ui.kit.divider_h(mut v, "d1", s.theme)
-
-            v.text("fp_lbl", "Fingerprint", muted_st)
-            v.text("fp_val", rec.fingerprint, mono_st)
-
-            v.text("pub_lbl", "OpenSSH Public Key", muted_st)
-            v.text("pub_val", rec.public_key_line, mono_st)
-
-            v.row("share_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                ui.kit.button(
-                    mut v,
-                    "detail_copy",
-                    "Copy Public Key",
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0, fill: true },
-                    s.theme,
-                    .CopyPublicKey(rec.id.value.clone()),
-                )
-                ui.kit.button(
-                    mut v,
-                    "detail_share",
-                    "Share Public Key",
-                    ui.kit.ButtonStyle { kind: .Primary, size: .Md, radius: 8.0, fill: true },
-                    s.theme,
-                    .SharePublicKey(rec.id.value.clone()),
-                )
-            }
-        }
-
-        ui.kit.card_titled(mut v, "role_card", "Role Assignment", "Reassign the role for this key.", .Default, s.theme) { mut v =>
-            v.row("reassign_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 0..3u64 {
-                    let r = presets[i].clone()
-                    let kind = if rec.role == r { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-                    ui.kit.button(
-                        mut v,
-                        "set_${r.slug()}",
-                        r.label(),
-                        ui.kit.ButtonStyle { kind, size: .Sm },
-                        s.theme,
-                        .ReassignRole { key_id: rec.id.value.clone(), role: r },
-                    )
-                }
-            }
-            v.row("reassign_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 3..presets.len() {
-                    let r = presets[i].clone()
-                    let kind = if rec.role == r { ui.kit.ButtonKind.Primary } else { ui.kit.ButtonKind.Secondary }
-                    ui.kit.button(
-                        mut v,
-                        "set_${r.slug()}",
-                        r.label(),
-                        ui.kit.ButtonStyle { kind, size: .Sm },
-                        s.theme,
-                        .ReassignRole { key_id: rec.id.value.clone(), role: r },
-                    )
-                }
-            }
-        }
-
-        ui.kit.card_toned(mut v, "danger_card", .Outlined, s.theme) { mut v =>
-            if confirm_delete {
-                v.text("confirm_msg", "Delete this key from the encrypted vault? This cannot be undone.", muted_st)
-                v.row("confirm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    ui.kit.button(
-                        mut v,
-                        "del_cancel",
-                        "Cancel",
-                        ui.kit.ButtonStyle { kind: .Secondary, size: .Sm },
-                        s.theme,
-                        .CancelDelete,
-                    )
-                    ui.kit.button(
-                        mut v,
-                        "del_confirm",
-                        "Delete Permanently",
-                        ui.kit.ButtonStyle { kind: .Danger, size: .Sm },
-                        s.theme,
-                        .ConfirmDelete(rec.id.value.clone()),
-                    )
-                }
-            } else {
-                ui.kit.button(
-                    mut v,
-                    "del_prompt",
-                    "Delete Key",
-                    ui.kit.ButtonStyle { kind: .Danger, size: .Sm },
-                    s.theme,
-                    .PromptDelete(rec.id.value.clone()),
-                )
-            }
-        }
-    }
 }

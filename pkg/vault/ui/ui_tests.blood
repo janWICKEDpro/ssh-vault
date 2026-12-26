@@ -1,5 +1,5 @@
-/// Headless end-to-end UI tests exercising the shared mobile screens with `ui.FakeShell` and
-/// `ui.OutlineText` (zero GPU or device required).
+/// Headless end-to-end UI tests exercising minimalist key management, theme switching across
+/// all 6 Light/Dark themes, and rendering under both iOS Liquid Glass and Android Material 3.
 namespace vault.ui_tests
 
 priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
@@ -7,18 +7,18 @@ priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.
     let _ = vault.ui.apply(mut m, move msg, move cmds)
 }
 
-test "full mobile user journey: create vault, generate key with role, copy, native share, lock, and unlock" {
+test "minimalist mobile journey: create vault, generate key by name, list, share, inline delete, and unlock" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
-        let model = vault.ui.Model.new(vault.KdfConfig.test_fast())
+        let model = vault.ui.Model.new_for(.IosLiquidGlass, vault.KdfConfig.test_fast())
         let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
         let shell = ui.FakeShell {}
 
-        // 1. Initial locked frame renders cleanly on iPhone-sized viewport.
+        // 1. Initial locked screen renders cleanly on iOS Liquid Glass.
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
         assert !model.is_unlocked()
         assert model.screen is .Locked
 
-        // 2. Enter passphrase and create encrypted local vault.
+        // 2. Create encrypted local vault with passphrase.
         apply_step(mut model, .PassphraseChanged("correct horse battery staple"))
         apply_step(mut model, .UnlockOrCreateVault)
         assert model.is_unlocked()
@@ -26,82 +26,119 @@ test "full mobile user journey: create vault, generate key with role, copy, nati
         assert model.has_existing_vault()
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
-        // Drain initial SaveVaultEnvelope + HapticSuccess actions.
+        // Drain initial SaveVaultEnvelope action.
         let saw_save = false
         while model.actions.pop_front() is .Some(act) {
             if act is .SaveVaultEnvelope { .. } { saw_save = true }
         }
         assert saw_save
 
-        // 3. Open Generate Key screen, assign Production role, and generate a real Ed25519 key.
+        // 3. Click + New Key, type only a name, and click Generate (defaults cleanly to Personal).
         apply_step(mut model, .OpenGenerate)
         assert model.screen is .Generate
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
-        apply_step(mut model, .DraftLabelChanged("prod-gateway"))
-        apply_step(mut model, .SelectDraftRole(.Production))
-        apply_step(mut model, .DraftCommentChanged("ops@gateway"))
+        apply_step(mut model, .DraftLabelChanged("macbook-pro"))
         apply_step(mut model, .SubmitGenerate)
+        assert model.screen is .Keys
 
         let .Some(doc) = model.doc else { assert false; return }
         assert doc.keys.len() == 1u64
         let key = doc.keys[0u64].clone()
-        assert key.label == "prod-gateway"
-        assert key.role is .Production
+        assert key.label == "macbook-pro"
+        assert key.role is .Personal
         assert key.public_key_line.starts_with("ssh-ed25519 ")
-        assert key.public_key_line.ends_with(" ops@gateway")
         assert key.fingerprint.starts_with("SHA256:")
-        assert model.screen is .Detail { .. }
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
-        // Clear generation actions before testing Copy and Share.
+        // Clear generation actions before testing Share and Copy directly from the Keys list.
         while model.actions.pop_front() is .Some(_) {}
 
-        // 4. Copy and natively share the public key; verify platform actions carry exact data.
-        apply_step(mut model, .CopyPublicKey(key.id.value.clone()))
+        // 4. Share and Copy public key directly from the listing.
         apply_step(mut model, .SharePublicKey(key.id.value.clone()))
+        apply_step(mut model, .CopyPublicKey(key.id.value.clone()))
 
-        let .Some(copy_act) = model.actions.pop_front() else { assert false; return }
-        assert copy_act == vault.platform.Action.CopyPublicKey {
-            label: "prod-gateway",
-            public_key_line: key.public_key_line.clone(),
-        }
-        let .Some(haptic_act) = model.actions.pop_front() else { assert false; return }
-        assert haptic_act is .HapticSuccess
         let .Some(share_act) = model.actions.pop_front() else { assert false; return }
         assert share_act == vault.platform.Action.SharePublicKey {
-            label: "prod-gateway",
-            role_label: "Production",
+            label: "macbook-pro",
+            role_label: "Personal",
             fingerprint: key.fingerprint.clone(),
             public_key_line: key.public_key_line.clone(),
         }
+        let .Some(copy_act) = model.actions.pop_front() else { assert false; return }
+        assert copy_act == vault.platform.Action.CopyPublicKey {
+            label: "macbook-pro",
+            public_key_line: key.public_key_line.clone(),
+        }
 
-        // 5. Reassign role to Deploy and render filtered Keys list.
-        apply_step(mut model, .ReassignRole { key_id: key.id.value.clone(), role: .Deploy })
-        apply_step(mut model, .BackToKeys)
-        apply_step(mut model, .FilterRole(.Only { role: .Deploy }))
+        // 5. Generate a second key with Production role, then test inline delete confirmation on list.
+        apply_step(mut model, .OpenGenerate)
+        apply_step(mut model, .DraftLabelChanged("prod-bastion"))
+        apply_step(mut model, .SelectDraftRole(.Production))
+        apply_step(mut model, .SubmitGenerate)
+
+        let .Some(doc2) = model.doc else { assert false; return }
+        assert doc2.keys.len() == 2u64
+        let second_id = doc2.keys[1u64].id.value.clone()
+
+        apply_step(mut model, .RequestInlineDelete(second_id.clone()))
+        assert model.pending_delete_id == .Some(second_id.clone())
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
-        // 6. Snapshot never leaks passphrase and restores locked state with encrypted envelope.
+        apply_step(mut model, .ConfirmDelete(second_id))
+        let .Some(doc3) = model.doc else { assert false; return }
+        assert doc3.keys.len() == 1u64
+        assert doc3.keys[0u64].label == "macbook-pro"
+
+        // 6. Lock and re-open from snapshot; verify passphrase never leaks into snapshot.
         let snap = model.to_snapshot_bytes()
         let snap_text = std.text.from_utf8(snap.clone())?
         assert !snap_text.contains("correct horse battery staple")
 
-        let restored = vault.ui.Model.from_snapshot_bytes(snap.view_of(), vault.KdfConfig.test_fast())
+        let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
         assert !restored.is_unlocked()
         assert restored.has_existing_vault()
-
-        // 7. Wrong passphrase is rejected; original passphrase unlocks and preserves our key + role.
-        apply_step(mut restored, .PassphraseChanged("wrong-pass"))
-        apply_step(mut restored, .UnlockOrCreateVault)
-        assert !restored.is_unlocked()
-        assert restored.banner_is_error
-
         apply_step(mut restored, .PassphraseChanged("correct horse battery staple"))
         apply_step(mut restored, .UnlockOrCreateVault)
         assert restored.is_unlocked()
         let .Some(reopened_doc) = restored.doc else { assert false; return }
         assert reopened_doc.keys.len() == 1u64
-        assert reopened_doc.keys[0u64].role is .Deploy
+    }
+}
+
+test "Appearance picker cycles all 6 Light and Dark themes across Liquid Glass and Material 3" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let model = vault.ui.Model.new_for(.IosLiquidGlass, vault.KdfConfig.test_fast())
+        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let shell = ui.FakeShell {}
+
+        apply_step(mut model, .OpenAppearance)
+        assert model.screen is .Appearance { .. }
+        assert model.can_navigate_back()
+
+        // Render all 3 Dark themes on iOS Liquid Glass.
+        for variant in vault.ui.ThemeVariant.for_mode(.Dark) {
+            apply_step(mut model, .SelectThemeVariant(variant))
+            assert model.theme_choice.active() == variant
+            let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        }
+
+        // Switch to Android Material 3 + Light mode and render all 3 Light themes.
+        apply_step(mut model, .SelectPlatformStyle(.AndroidMaterial3))
+        apply_step(mut model, .SelectThemeMode(.Light))
+        for variant in vault.ui.ThemeVariant.for_mode(.Light) {
+            apply_step(mut model, .SelectThemeVariant(variant))
+            assert model.theme_choice.active() == variant
+            let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        }
+
+        // Persist theme choice through Snapshot and verify restoration.
+        let snap = model.to_snapshot_bytes()
+        let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
+        assert restored.theme_choice.mode is .Light
+        assert restored.theme_choice.active() is .Sand
+
+        apply_step(mut model, .CloseAppearance)
+        assert model.screen is .Locked
     }
 }

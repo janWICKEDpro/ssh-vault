@@ -1,0 +1,548 @@
+/// Minimalist Rex & Tailscale-inspired mobile views rendered through iOS Liquid Glass and
+/// Android Material 3 design tokens.
+namespace vault.ui
+
+/// Shared declarative UI entry point rendered on iOS (Metal), Android (Vulkan), and headless tests.
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let p = s.palette()
+    let root_st = v.style(canvas_style(p, s.insets))
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
+        draw_header(s, p, mut v)
+        if !s.banner.is_empty() {
+            draw_banner(s, p, mut v)
+        }
+        match s.screen {
+            .Locked => draw_locked_view(s, p, mut v),
+            .Keys => draw_keys_view(s, p, mut v),
+            .Generate => draw_generate_view(s, p, mut v),
+            .Detail { key_id, confirm_delete } => draw_detail_view(s, p, key_id, confirm_delete, mut v),
+            .Appearance { .. } => draw_appearance_view(s, p, mut v),
+        }
+    }
+}
+
+/// Minimalist top bar: live status dot + app title + active theme pill + lock button.
+priv fn draw_header(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+        color: .Some(p.muted),
+    })
+    let dot_color = if s.is_unlocked() { p.ok } else { p.muted }
+    let dot_st = v.style(status_dot_style(dot_color))
+    let pill_st = v.style(chrome_pill_style(p, s.platform, mode))
+
+    v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        v.col("brand", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            v.row("brand_line", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.rect("status_dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
+                v.text("app_title", "SSH Vault", title_st)
+            }
+            let state_sub = if s.is_unlocked() {
+                "${s.sync_status.mode.label()}  |  ${s.theme_choice.active().label()}"
+            } else {
+                "Locked  |  ${s.theme_choice.active().label()}"
+            }
+            v.text("app_sub", state_sub, sub_st)
+        }
+        v.space()
+        let on_appearance = s.screen is .Appearance { .. }
+        let theme_btn_label = if on_appearance { "Done" } else { "Theme" }
+        let theme_btn_msg = if on_appearance { Msg.CloseAppearance } else { Msg.OpenAppearance }
+        v.button_styled("theme_btn", theme_btn_label, pill_st, theme_btn_msg)
+        if s.is_unlocked() && !on_appearance {
+            v.button_styled("lock_btn", "Lock", pill_st, .LockVault)
+        }
+    }
+}
+
+priv fn draw_banner(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let dot_color = if s.banner_is_error { p.danger } else { p.ok }
+    let bg = if s.banner_is_error { p.danger_bg } else { p.surface_container }
+    let radius: f32 = match s.platform {
+        .IosLiquidGlass => 14.0,
+        .AndroidMaterial3 => 12.0,
+    }
+    let corners = match s.platform {
+        .IosLiquidGlass => ui.CornerShape.Squircle,
+        .AndroidMaterial3 => ui.CornerShape.Rounded,
+    }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(bg),
+        border_w: 1.0,
+        border: .Some(p.border),
+        radius,
+        corners,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
+    let dot_st = v.style(status_dot_style(dot_color))
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        color: .Some(p.text),
+    })
+    let dismiss_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        color: .Some(p.muted),
+        pad: ui.Insets.xy(8.0, 4.0),
+        corners: .Capsule,
+    })
+
+    v.row("banner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: bar_st }) { mut v =>
+        v.rect("banner_dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+        v.text("banner_text", s.banner, txt_st)
+        v.space()
+        v.button_styled("banner_dismiss", "Hide", dismiss_st, .DismissBanner)
+    }
+}
+
+/// Calm single-card lock screen with clear passphrase input and primary button.
+priv fn draw_locked_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let body_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+        color: .Some(p.muted),
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        color: .Some(p.muted),
+    })
+    let input_st = v.style(field_style(p, s.platform))
+    let primary_st = v.style(primary_button_style(p, s.platform))
+    let secondary_st = v.style(secondary_button_style(p, s.platform))
+
+    let heading = if s.has_existing_vault() { "Unlock vault" } else { "Set up your vault" }
+    let subtitle = if s.has_existing_vault() {
+        "Enter your passphrase to access your SSH keys on this device."
+    } else {
+        "Choose a passphrase to encrypt SSH private keys stored locally."
+    }
+    let cta = if s.has_existing_vault() { "Unlock" } else { "Create Vault" }
+
+    v.col("locked_wrap", ui.Box { w: .Fill, h: .Fill, gap: 16.0 }) { mut v =>
+        v.col("lock_card", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+            v.col("lock_copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("lock_title", heading, title_st)
+                v.text("lock_sub", subtitle, body_st)
+            }
+            v.col("pass_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("pass_lbl", "Passphrase", label_st)
+                v.field(
+                    "pass_field",
+                    "Passphrase",
+                    s.passphrase_input,
+                    ui.FieldSpec { w: .Fill, h: .Fixed(42.0), style: input_st },
+                    |move val| { .PassphraseChanged(move val) },
+                )
+            }
+            v.button_box("unlock_submit", cta, .Fill, .Fixed(44.0), primary_st, .UnlockOrCreateVault)
+            if s.has_existing_vault() {
+                v.button_box("biometric_btn", "Use Biometrics", .Fill, .Fixed(40.0), secondary_st, .RequestBiometric)
+            }
+        }
+    }
+}
+
+/// Minimalist Rex/Tailscale-inspired grouped key list with floating iOS Liquid Glass bar
+/// or Android Material 3 Extended FAB.
+priv fn draw_keys_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let .Some(doc) = s.doc else { return }
+    let mode = s.theme_choice.mode
+    let ui_theme = s.ui_theme()
+
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.muted),
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        color: .Some(p.muted),
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+        color: .Some(p.muted),
+    })
+    let group_st = v.style(group_card_style(p, s.platform))
+    let div_st = v.style(row_divider_style(p))
+    let row_pad_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 14.0) })
+    let share_st = v.style(primary_button_style(p, s.platform))
+    let secondary_st = v.style(secondary_button_style(p, s.platform))
+    let danger_st = v.style(danger_button_style(p))
+    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+
+    // Compact role filter strip (only shown once at least one key exists to stay uncluttered).
+    if !doc.keys.is_empty() {
+        v.row("role_filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let all_st = v.style(chip_style(p, s.platform, s.filter is .All))
+            v.button_styled("filter_all", "All", all_st, .FilterRole(.All))
+            let presets = vault.Role.presets()
+            for i in 0..presets.len() {
+                let r = presets[i].clone()
+                let active = match s.filter {
+                    .All => false,
+                    .Only { role } => role == r,
+                }
+                let chip_st = v.style(chip_style(p, s.platform, active))
+                v.button_styled("filter_${r.slug()}", r.label(), chip_st, .FilterRole(.Only { role: r }))
+            }
+        }
+    }
+
+    // Main scrollable content layer (solid surfaces beneath floating Liquid Glass / M3 FAB).
+    v.scroll("keys_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: scroll_st }) { mut v =>
+        let matched: Vec<vault.KeyRecord> = []
+        for k in doc.keys {
+            let keep = match s.filter {
+                .All => true,
+                .Only { role } => k.role == role,
+            }
+            if keep { matched.push(k.clone()) }
+        }
+
+        if matched.is_empty() {
+            let empty_st = v.style(sheet_card_style(p, s.platform, mode))
+            let empty_title = if doc.keys.is_empty() { "No SSH keys yet" } else { "No keys in this role" }
+            let empty_body = if doc.keys.is_empty() {
+                "Tap New Key below, pick a name, and generate your first Ed25519 key."
+            } else {
+                "Switch the filter back to All or create a key for this role."
+            }
+            v.col("empty_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: empty_st }) { mut v =>
+                v.text("empty_title", empty_title, name_st)
+                v.text("empty_body", empty_body, muted_st)
+            }
+        } else {
+            v.text("keys_section", "KEYS (${matched.len()})", section_st)
+            v.col("keys_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
+                for i in 0..matched.len() {
+                    let rec = matched[i]
+                    if i > 0u64 {
+                        v.rect("div_${i}", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+                    }
+                    let confirming = match s.pending_delete_id {
+                        .Some(pid) => pid == rec.id.value,
+                        .None => false,
+                    }
+                    v.col("key_${rec.id.value}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_pad_st }) { mut v =>
+                        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("name", rec.label, name_st)
+                            ui.kit.badge(mut v, "role", rec.role.label(), role_badge_tone(rec.role), ui_theme)
+                            v.space()
+                            v.text("alg", rec.algorithm.display_name(), muted_st)
+                        }
+                        v.text("fp", compact_fingerprint(rec.fingerprint), mono_st)
+                        if confirming {
+                            v.row("confirm_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                v.text("confirm_q", "Delete key?", muted_st)
+                                v.space()
+                                v.button_styled("cancel_del", "Cancel", secondary_st, .CancelInlineDelete)
+                                v.button_styled("confirm_del", "Delete", danger_st, .ConfirmDelete(rec.id.value.clone()))
+                            }
+                        } else {
+                            v.row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                v.button_styled("share", "Share", share_st, .SharePublicKey(rec.id.value.clone()))
+                                v.button_styled("copy", "Copy", secondary_st, .CopyPublicKey(rec.id.value.clone()))
+                                v.button_styled("details", "Details", secondary_st, .OpenDetail(rec.id.value.clone()))
+                                v.space()
+                                v.button_styled("delete", "Delete", danger_st, .RequestInlineDelete(rec.id.value.clone()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom action chrome: floating Liquid Glass capsule bar on iOS, M3 Extended FAB on Android.
+    let fab_btn_st = v.style(fab_style(p, s.platform, mode))
+    match s.platform {
+        .IosLiquidGlass => {
+            let bar_st = v.style(floating_bar_style(p, s.platform, mode))
+            v.row("glass_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: bar_st }) { mut v =>
+                let summary = if doc.keys.len() == 1u64 { "1 key stored" } else { "${doc.keys.len()} keys stored" }
+                v.text("bar_count", summary, muted_st)
+                v.space()
+                v.button_styled("new_key_btn", "+ New Key", fab_btn_st, .OpenGenerate)
+            }
+        }
+        .AndroidMaterial3 => {
+            v.row("m3_fab_row", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                let summary = if doc.keys.len() == 1u64 { "1 key on device" } else { "${doc.keys.len()} keys on device" }
+                v.text("m3_count", summary, muted_st)
+                v.space()
+                v.button_styled("new_key_btn", "+ New Key", fab_btn_st, .OpenGenerate)
+            }
+        }
+    }
+}
+
+/// Fast minimalist Generate Key view: enter key name, optionally pick a role, click Generate.
+priv fn draw_generate_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+        color: .Some(p.muted),
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        color: .Some(p.muted),
+    })
+    let input_st = v.style(field_style(p, s.platform))
+    let primary_st = v.style(primary_button_style(p, s.platform))
+    let secondary_st = v.style(secondary_button_style(p, s.platform))
+    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+
+    v.scroll("gen_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
+        v.col("gen_card", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+            v.col("gen_hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("gen_title", "New SSH Key", title_st)
+                v.text("gen_sub", "Give the key a name and tap Generate. Private material stays encrypted in your vault.", sub_st)
+            }
+
+            v.col("name_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("name_lbl", "Key name", lbl_st)
+                v.field(
+                    "draft_label",
+                    "Key name",
+                    s.draft_label,
+                    ui.FieldSpec { w: .Fill, h: .Fixed(42.0), style: input_st },
+                    |move val| { .DraftLabelChanged(move val) },
+                )
+            }
+
+            v.col("role_group", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.text("role_lbl", "Role", lbl_st)
+                v.row("role_row_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    let presets = vault.Role.presets()
+                    for i in 0..3u64 {
+                        let r = presets[i].clone()
+                        let active = s.draft_custom_role.trim().is_empty() && s.draft_role == r
+                        let st = v.style(chip_style(p, s.platform, active))
+                        v.button_styled("pick_${r.slug()}", r.label(), st, .SelectDraftRole(r))
+                    }
+                }
+                v.row("role_row_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    let presets = vault.Role.presets()
+                    for i in 3..presets.len() {
+                        let r = presets[i].clone()
+                        let active = s.draft_custom_role.trim().is_empty() && s.draft_role == r
+                        let st = v.style(chip_style(p, s.platform, active))
+                        v.button_styled("pick_${r.slug()}", r.label(), st, .SelectDraftRole(r))
+                    }
+                }
+            }
+
+            v.col("custom_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("custom_lbl", "Custom role (optional)", lbl_st)
+                v.field(
+                    "draft_custom_role",
+                    "Custom role",
+                    s.draft_custom_role,
+                    ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: input_st },
+                    |move val| { .DraftCustomRoleChanged(move val) },
+                )
+            }
+
+            v.col("comment_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.text("comment_lbl", "Comment (optional)", lbl_st)
+                v.field(
+                    "draft_comment",
+                    "Comment",
+                    s.draft_comment,
+                    ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: input_st },
+                    |move val| { .DraftCommentChanged(move val) },
+                )
+            }
+
+            v.row("gen_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.button_styled("gen_cancel", "Cancel", secondary_st, .CancelGenerate)
+                v.space()
+                v.button_styled("gen_submit", "Generate", primary_st, .SubmitGenerate)
+            }
+        }
+    }
+}
+
+/// Key Detail view for inspecting the full public key, reassigning roles, sharing, and deleting.
+priv fn draw_detail_view(s: Model, p: Palette, key_id: str, confirm_delete: bool, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let ui_theme = s.ui_theme()
+    let secondary_st = v.style(secondary_button_style(p, s.platform))
+
+    let .Some(rec) = find_unlocked_key(s, key_id) else {
+        v.button_styled("missing_back", "Back to Keys", secondary_st, .BackToKeys)
+        return
+    }
+
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        color: .Some(p.muted),
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        color: .Some(p.text),
+    })
+    let primary_st = v.style(primary_button_style(p, s.platform))
+    let danger_st = v.style(danger_button_style(p))
+    let div_st = v.style(row_divider_style(p))
+    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+
+    v.scroll("detail_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
+        v.row("detail_nav", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            v.button_styled("detail_back", "Back", secondary_st, .BackToKeys)
+            v.space()
+            ui.kit.badge(mut v, "detail_role", rec.role.label(), role_badge_tone(rec.role), ui_theme)
+        }
+
+        v.col("detail_card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.text("detail_title", rec.label, title_st)
+            v.text("detail_meta", "${rec.algorithm.display_name()}  |  revision ${rec.revision}", lbl_st)
+            v.rect("d1", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+            v.text("fp_lbl", "Fingerprint", lbl_st)
+            v.text("fp_val", rec.fingerprint, mono_st)
+            v.text("pub_lbl", "OpenSSH Public Key", lbl_st)
+            v.text("pub_val", rec.public_key_line, mono_st)
+            v.row("detail_share_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.button_box("detail_share", "Share Public Key", .Fill, .Fixed(42.0), primary_st, .SharePublicKey(rec.id.value.clone()))
+                v.button_box("detail_copy", "Copy", .Hug, .Fixed(42.0), secondary_st, .CopyPublicKey(rec.id.value.clone()))
+            }
+        }
+
+        v.col("role_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+            v.text("role_title", "Role", lbl_st)
+            v.row("reassign_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                let presets = vault.Role.presets()
+                for i in 0..3u64 {
+                    let r = presets[i].clone()
+                    let st = v.style(chip_style(p, s.platform, rec.role == r))
+                    v.button_styled("set_${r.slug()}", r.label(), st, .ReassignRole { key_id: rec.id.value.clone(), role: r })
+                }
+            }
+            v.row("reassign_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                let presets = vault.Role.presets()
+                for i in 3..presets.len() {
+                    let r = presets[i].clone()
+                    let st = v.style(chip_style(p, s.platform, rec.role == r))
+                    v.button_styled("set_${r.slug()}", r.label(), st, .ReassignRole { key_id: rec.id.value.clone(), role: r })
+                }
+            }
+        }
+
+        v.col("danger_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+            if confirm_delete {
+                v.text("confirm_msg", "Delete this SSH key permanently from the vault?", lbl_st)
+                v.row("confirm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.button_styled("del_cancel", "Cancel", secondary_st, .CancelDelete)
+                    v.button_styled("del_confirm", "Delete Permanently", danger_st, .ConfirmDelete(rec.id.value.clone()))
+                }
+            } else {
+                v.button_styled("del_prompt", "Delete Key", danger_st, .PromptDelete(rec.id.value.clone()))
+            }
+        }
+    }
+}
+
+/// Appearance view letting users toggle Light/Dark mode and select among 3 themes per mode.
+priv fn draw_appearance_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        color: .Some(p.muted),
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+    })
+    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+    let div_st = v.style(row_divider_style(p))
+
+    v.scroll("appearance_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
+        v.col("mode_card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.text("app_mode_title", "Appearance", title_st)
+            v.text("app_mode_sub", "Pick Light or Dark mode, then choose one of 3 themes.", lbl_st)
+            v.row("mode_seg", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let dark_st = v.style(chip_style(p, s.platform, mode is .Dark))
+                let light_st = v.style(chip_style(p, s.platform, mode is .Light))
+                v.button_box("mode_dark", "Dark", .Fill, .Fixed(38.0), dark_st, .SelectThemeMode(.Dark))
+                v.button_box("mode_light", "Light", .Fill, .Fixed(38.0), light_st, .SelectThemeMode(.Light))
+            }
+        }
+
+        let variants = ThemeVariant.for_mode(mode)
+        let active_variant = s.theme_choice.active()
+        let group_st = v.style(group_card_style(p, s.platform))
+
+        v.col("variants_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
+            for i in 0..variants.len() {
+                let variant = variants[i]
+                let vp = palette_for(variant)
+                let selected = variant == active_variant
+                if i > 0u64 {
+                    v.rect("vdiv_${i}", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+                }
+                let row_bg = if selected { p.accent_container.with_alpha(0.35) } else { p.surface }
+                let row_st = v.style(ui.Style {
+                    bg: .Some(row_bg),
+                    hover_bg: .Some(ui.Color.over_srgb(row_bg, p.text, 0.04)),
+                    pad: ui.Insets.xy(16.0, 14.0),
+                })
+                let sw_bg = v.style(ui.Style { bg: .Some(vp.bg), border_w: 1.0, border: .Some(p.border), corners: .Circle })
+                let sw_sf = v.style(ui.Style { bg: .Some(vp.surface_elevated), border_w: 1.0, border: .Some(p.border), corners: .Circle })
+                let sw_ac = v.style(ui.Style { bg: .Some(vp.accent), corners: .Circle })
+                let check_st = v.style(status_dot_style(if selected { p.accent } else { p.border }))
+
+                v.row("theme_${variant.label()}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: row_st }) { mut v =>
+                    v.on_click(.SelectThemeVariant(variant))
+                    v.row("swatches", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        v.rect("s_bg", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_bg })
+                        v.rect("s_sf", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_sf })
+                        v.rect("s_ac", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_ac })
+                    }
+                    v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("name", variant.label(), name_st)
+                        v.text("tag", variant.tagline(), lbl_st)
+                    }
+                    v.rect("active_dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: check_st })
+                }
+            }
+        }
+
+        v.col("platform_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+            v.text("plat_lbl", "Design language", lbl_st)
+            v.row("plat_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let ios_st = v.style(chip_style(p, s.platform, s.platform is .IosLiquidGlass))
+                let m3_st = v.style(chip_style(p, s.platform, s.platform is .AndroidMaterial3))
+                v.button_box("plat_ios", "iOS Liquid Glass", .Fill, .Fixed(36.0), ios_st, .SelectPlatformStyle(.IosLiquidGlass))
+                v.button_box("plat_m3", "Android Material 3", .Fill, .Fixed(36.0), m3_st, .SelectPlatformStyle(.AndroidMaterial3))
+            }
+        }
+    }
+}
