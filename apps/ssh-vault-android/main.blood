@@ -237,8 +237,9 @@ priv fn dispatch_android_editor(
         s.editor_text = move clean
         s.editor_sel = ui.FieldSelection { anchor, caret }
         let clamped = ui.engine.clamp_field_selection(s.surface.inner.window, s.editor_field, s.editor_sel)
-        let _ = ui.engine.sync_field_eph(mut s.surface.inner.window, s.editor_field, clamped)
-        s.surface.inner.window.invalidate()
+        if ui.engine.sync_field_eph(mut s.surface.inner.window, s.editor_field, clamped) {
+            s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint)
+        }
         return true
     }
     if kind == ui.android.EV_SUBMIT {

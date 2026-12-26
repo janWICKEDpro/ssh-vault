@@ -272,13 +272,15 @@ test "iOS Generate and Reset Vault text fields type, switch focus cleanly, and b
         assert fields_after_gen.1 == "prod-key"
         assert fields_after_gen.2 == ""
 
-        // Open Reset Vault modal and verify typing + backspacing RESET confirmation phrase.
+        // Open Reset Vault modal, advance a fade-in tick so the modal is visible, and verify
+        // typing + backspacing the RESET confirmation phrase.
         let .Some(s2) = std.hot.try_box_take<Session>(h) else { assert false; return }
         let cmds2 = ui.Cmds.new<vault.ui.Msg>()
         let _ = vault.ui.on(mut s2.model, .OpenResetVault, move cmds2)
         s2.surface.window.invalidate()
         std.hot.box_put<Session>(h, move s2)
         let _ = send_ios(h, ui.engine.EV_TICK, 0i32, 0i32, 170_000_000u64, "")
+        let _ = send_ios(h, ui.engine.EV_TICK, 0i32, 0i32, 220_000_000u64, "")
 
         let reset_id = ui.key("root_stack")
             .child("reset_scrim_stack")
@@ -286,19 +288,20 @@ test "iOS Generate and Reset Vault text fields type, switch focus cleanly, and b
             .child("reset_modal")
             .child("reset_guard")
             .child("reset_confirm_field")
-        let _ = tap_ios_field(h, reset_id, 180_000_000u64)
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 190_000_000u64, "R")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 200_000_000u64, "RE")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 210_000_000u64, "RES")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 220_000_000u64, "RESX")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 230_000_000u64, "RES")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 240_000_000u64, "RESE")
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 250_000_000u64, "RESET")
+        let reset_req = tap_ios_field(h, reset_id, 230_000_000u64)
+        assert (reset_req & ui.ios.REQ_WANTS_KEYBOARD) != 0u32
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 240_000_000u64, "R")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 250_000_000u64, "RE")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 260_000_000u64, "RES")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 270_000_000u64, "RESX")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 280_000_000u64, "RES")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 290_000_000u64, "RESE")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 300_000_000u64, "RESET")
         let ready = read_ios_model_fields(h)
         assert ready.3 == "RESET"
         assert ready.5
 
-        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 260_000_000u64, "")
+        let _ = send_ios(h, ui.engine.EV_COMMIT, 0i32, 0i32, 310_000_000u64, "")
         let cleared = read_ios_model_fields(h)
         assert cleared.3 == ""
         assert !cleared.5
