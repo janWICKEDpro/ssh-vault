@@ -71,7 +71,22 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
             public_key_line: key.public_key_line.clone(),
         }
 
-        // 5. Generate a second key with Production role, then test inline delete confirmation on list.
+        // 5. Open Detail view, test fingerprint copy, and render on both iOS and Android.
+        while model.actions.pop_front() is .Some(_) {}
+        apply_step(mut model, .OpenDetail(key.id.value.clone()))
+        assert model.screen is .Detail { .. }
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        apply_step(mut model, .CopyFingerprint(key.id.value.clone()))
+        let .Some(fp_act) = model.actions.pop_front() else { assert false; return }
+        assert fp_act == vault.platform.Action.CopyPublicKey {
+            label: "macbook-pro fingerprint",
+            public_key_line: key.fingerprint.clone(),
+        }
+        apply_step(mut model, .BackToKeys)
+        assert model.screen is .Keys
+
+        // 6. Generate a second key with Production role, render both iOS & Android segmented cards,
+        //    then verify modal delete confirmation and removal.
         apply_step(mut model, .OpenGenerate)
         apply_step(mut model, .DraftLabelChanged("prod-bastion"))
         apply_step(mut model, .SelectDraftRole(.Production))
@@ -80,6 +95,12 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         let .Some(doc2) = model.doc else { assert false; return }
         assert doc2.keys.len() == 2u64
         let second_id = doc2.keys[1u64].id.value.clone()
+
+        // Render Android Material 3 Expressive segmented key list as well as iOS Liquid Glass.
+        apply_step(mut model, .SelectPlatformStyle(.AndroidMaterial3))
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        apply_step(mut model, .SelectPlatformStyle(.IosLiquidGlass))
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
         apply_step(mut model, .RequestInlineDelete(second_id.clone()))
         assert model.pending_delete_id == .Some(second_id.clone())

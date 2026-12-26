@@ -1,208 +1,378 @@
-/// Minimalist Rex & Tailscale-inspired mobile views rendered through iOS Liquid Glass and
-/// Android Material 3 design tokens.
+/// Zero-noise mobile views combining Apple Liquid Glass (iOS 26), Material 3 Expressive
+/// (Android), and T3 Code / Rex / Tailscale craft.
+///
+/// Architectural guarantees:
+/// - No theme names or sync debug chatter in screen headers.
+/// - No double headers: each screen owns one clean top bar.
+/// - True 2-layer `v.stack` composition so scrollable lists glide beneath floating Liquid Glass
+///   controls, zero-shift capsule toasts, and unmistakable destructive confirmation modals.
 namespace vault.ui
 
 /// Shared declarative UI entry point rendered on iOS (Metal), Android (Vulkan), and headless tests.
 pub fn draw(s: Model, mut v: ui.View<Msg>) {
     let p = s.palette()
-    let root_st = v.style(canvas_style(p, s.insets))
+    let root_st = v.style(canvas_bg_style(p))
 
-    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, style: root_st }) { mut v =>
-        draw_header(s, p, mut v)
-        if !s.banner.is_empty() {
-            draw_banner(s, p, mut v)
-        }
+    v.stack("root_stack", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         match s.screen {
-            .Locked => draw_locked_view(s, p, mut v),
-            .Keys => draw_keys_view(s, p, mut v),
-            .Generate => draw_generate_view(s, p, mut v),
-            .Detail { key_id, confirm_delete } => draw_detail_view(s, p, key_id, confirm_delete, mut v),
-            .Appearance { .. } => draw_appearance_view(s, p, mut v),
+            .Locked => draw_locked_screen(s, p, mut v),
+            .Keys => draw_keys_screen(s, p, mut v),
+            .Generate => draw_generate_screen(s, p, mut v),
+            .Detail { key_id, .. } => draw_detail_screen(s, p, key_id, mut v),
+            .Appearance { .. } => draw_appearance_screen(s, p, mut v),
+        }
+
+        // Layer 1: Zero-layout-shift floating capsule toast.
+        if !s.banner.is_empty() {
+            draw_floating_toast(s, p, mut v)
+        }
+
+        // Layer 2: Destructive Delete Key confirmation modal.
+        if s.pending_delete_id is .Some(del_id) {
+            draw_delete_key_modal(s, p, del_id, mut v)
+        }
+
+        // Layer 3: Destructive Reset Vault confirmation modal (clears password + deletes all keys).
+        if s.confirm_reset {
+            draw_reset_vault_modal(s, p, mut v)
         }
     }
 }
 
-/// Minimalist top bar: live status dot + app title + active theme pill + lock button.
-priv fn draw_header(s: Model, p: Palette, mut v: ui.View<Msg>) {
-    let mode = s.theme_choice.mode
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD),
-        color: .Some(p.text),
-    })
-    let sub_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
-        color: .Some(p.muted),
-    })
-    let dot_color = if s.is_unlocked() { p.ok } else { p.muted }
-    let dot_st = v.style(status_dot_style(dot_color))
-    let pill_st = v.style(chrome_pill_style(p, s.platform, mode))
-
-    v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-        v.col("brand", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-            v.row("brand_line", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                v.rect("status_dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
-                v.text("app_title", "SSH Vault", title_st)
-            }
-            let state_sub = if s.is_unlocked() {
-                "${s.sync_status.mode.label()}  |  ${s.theme_choice.active().label()}"
-            } else {
-                "Locked  |  ${s.theme_choice.active().label()}"
-            }
-            v.text("app_sub", state_sub, sub_st)
-        }
-        v.space()
-        let on_appearance = s.screen is .Appearance { .. }
-        let theme_btn_label = if on_appearance { "Done" } else { "Theme" }
-        let theme_btn_msg = if on_appearance { Msg.CloseAppearance } else { Msg.OpenAppearance }
-        v.button_styled("theme_btn", theme_btn_label, pill_st, theme_btn_msg)
-        if s.is_unlocked() && !on_appearance {
-            v.button_styled("lock_btn", "Lock", pill_st, .LockVault)
-        }
+/// Circular `44x44pt` floating top-bar icon button (Liquid Glass circle on iOS, tonal on M3).
+priv fn draw_circle_chrome_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    platform: PlatformStyle,
+    mode: ThemeMode,
+    p: Palette,
+    icon: VaultIcon,
+    ink: ui.Color,
+    move msg: Msg,
+) {
+    let st = v.style(chrome_circle_style(p, platform, mode))
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed(44.0),
+            h: .Fixed(44.0),
+            align: .Center,
+            justify: .Center,
+            style: st,
+        },
+    ) { mut v =>
+        v.on_click(move msg)
+        draw_icon(mut v, "${key}_ic", platform, icon, 18.0, ink, true)
     }
 }
 
-priv fn draw_banner(s: Model, p: Palette, mut v: ui.View<Msg>) {
-    let dot_color = if s.banner_is_error { p.danger } else { p.ok }
-    let bg = if s.banner_is_error { p.danger_soft } else { p.surface_pill }
-    let radius: f32 = match s.platform {
-        .IosLiquidGlass => 14.0,
-        .AndroidMaterial3 => 12.0,
+/// Compact `36x36pt` circular icon button inside key rows (Copy, Share, Delete).
+priv fn draw_row_icon_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    platform: PlatformStyle,
+    icon: VaultIcon,
+    ink: ui.Color,
+    bg: ui.Color,
+    border: ui.Color,
+    hover: ui.Color,
+    pressed: ui.Color,
+    move msg: Msg,
+) {
+    let st = v.style(row_icon_btn_style(bg, border, hover, pressed))
+    v.row(
+        key,
+        ui.Box {
+            w: .Fixed(36.0),
+            h: .Fixed(36.0),
+            align: .Center,
+            justify: .Center,
+            style: st,
+        },
+    ) { mut v =>
+        v.on_click(move msg)
+        draw_icon(mut v, "${key}_ic", platform, icon, 15.0, ink, false)
     }
-    let corners = match s.platform {
-        .IosLiquidGlass => ui.CornerShape.Squircle,
-        .AndroidMaterial3 => ui.CornerShape.Rounded,
-    }
-    let bar_st = v.style(ui.Style {
-        bg: .Some(bg),
+}
+
+/// Compact complementary-accent pill (used for key count and Ed25519 technical tag).
+priv fn draw_secondary_chip(mut v: ui.View<Msg>, key: str, label: str, p: Palette, overlay: bool) {
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.secondary_soft),
         border_w: 1.0,
-        border: .Some(p.border),
-        radius,
-        corners,
-        pad: ui.Insets.xy(14.0, 10.0),
-    })
-    let dot_st = v.style(status_dot_style(dot_color))
-    let txt_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
-        color: .Some(p.text),
-    })
-    let dismiss_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-        color: .Some(p.muted),
-        pad: ui.Insets.xy(8.0, 4.0),
+        border: .Some(p.secondary.with_alpha(0.32)),
         corners: .Capsule,
+        pad: ui.Insets.xy(9.0, 4.0),
+        overlay,
+        blocks_input: false,
     })
-
-    v.row("banner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: bar_st }) { mut v =>
-        v.rect("banner_dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
-        v.text("banner_text", s.banner, txt_st)
-        v.space()
-        v.button_styled("banner_dismiss", "Hide", dismiss_st, .DismissBanner)
+    let txt_st = v.style(ui.Style {
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true },
+        color: .Some(p.secondary),
+        text_trim: .Cap,
+        overlay,
+        blocks_input: false,
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: pill_st }) { mut v =>
+        v.text("${key}_t", label, txt_st)
     }
 }
 
-/// Calm single-card lock screen with clear passphrase input and primary button.
-priv fn draw_locked_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+/// Harmonized palette-colored micro-pill for an SSH key's assigned role.
+priv fn draw_role_pill(mut v: ui.View<Msg>, key: str, role: vault.Role, p: Palette, is_dark: bool) {
+    let rc = role_color(p, role)
+    let fill_a: f32 = if is_dark { 0.15 } else { 0.10 }
+    let pill_st = v.style(ui.Style {
+        bg: .Some(rc.with_alpha(fill_a)),
+        border_w: 1.0,
+        border: .Some(rc.with_alpha(0.30)),
+        corners: .Capsule,
+        pad: ui.Insets.xy(9.0, 4.0),
+    })
+    let dot_st = v.style(status_dot_style(rc))
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        color: .Some(rc),
+        text_trim: .Cap,
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0, style: pill_st }) { mut v =>
+        v.rect("${key}_dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
+        v.text("${key}_lbl", role.label(), txt_st)
+    }
+}
+
+/// Zero-layout-shift floating capsule toast; tap anywhere on it to dismiss.
+priv fn draw_floating_toast(s: Model, p: Palette, mut v: ui.View<Msg>) {
     let mode = s.theme_choice.mode
-    let card_st = v.style(sheet_card_style(p, s.platform, mode))
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
+    let wrap_st = v.style(ui.Style {
+        overlay: true,
+        blocks_input: false,
+        pad: ui.Insets {
+            left: 20.0 + s.insets.left,
+            top: 12.0 + s.insets.top,
+            right: 20.0 + s.insets.right,
+            bottom: 0.0,
+            specified: true,
+        },
+    })
+    let pill_st = v.style(toast_style(p, s.platform, mode, s.banner_is_error))
+    let dot_c = if s.banner_is_error { p.danger } else { p.secondary }
+    let dot_st = v.style(ui.Style {
+        bg: .Some(dot_c),
+        corners: .Circle,
+        overlay: true,
+        blocks_input: false,
+    })
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
         color: .Some(p.text),
+        text_trim: .Cap,
+        overlay: true,
+        blocks_input: false,
     })
-    let body_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
-        color: .Some(p.muted),
+
+    v.col("toast_layer", ui.Box { w: .Fill, h: .Hug, align: .Center, style: wrap_st }) { mut v =>
+        v.row("toast_pill", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, style: pill_st }) { mut v =>
+            v.on_click(.DismissBanner)
+            v.rect("toast_dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+            v.text("toast_text", s.banner, txt_st)
+        }
+    }
+}
+
+/// Screen 1: Minimal, serene lock / vault-setup gate with dual-accent jewel emblem and
+/// quiet bottom recovery link to clear the vault passphrase and start fresh.
+priv fn draw_locked_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let has_vault = s.has_existing_vault()
+    let frame_st = v.style(canvas_style(p, s.insets))
+
+    let emblem_outer = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: p.accent,
+            to: p.secondary,
+            vertical: false,
+            rim_alpha: 0.25,
+        }),
+        radius: 20.0,
+        corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
+        pad: ui.Insets.all(2.0),
     })
-    let label_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-        color: .Some(p.muted),
+    let emblem_inner = v.style(ui.Style {
+        bg: .Some(p.surface_elevated),
+        radius: 18.0,
+        corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
     })
-    let input_st = v.style(field_style(p, s.platform))
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(26.0, ui.FACE_BOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+    })
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let card_body_st = v.style(ui.Style { pad: ui.Insets.all(18.0) })
+    let ribbon_st = v.style(accent_ribbon_style(p))
+    let input_st = v.style(field_style(p, s.platform, false))
     let primary_st = v.style(primary_button_style(p, s.platform))
     let secondary_st = v.style(secondary_button_style(p, s.platform))
+    let ghost_reset_st = v.style(ui.Style {
+        color: .Some(p.muted),
+        hover_color: .Some(p.danger),
+        pressed_color: .Some(p.danger),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        text_trim: .Cap,
+        corners: .Capsule,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
 
-    let heading = if s.has_existing_vault() { "Unlock vault" } else { "Set up your vault" }
-    let subtitle = if s.has_existing_vault() {
-        "Enter your passphrase to access your SSH keys on this device."
-    } else {
-        "Choose a passphrase to encrypt SSH private keys stored locally."
-    }
-    let cta = if s.has_existing_vault() { "Unlock" } else { "Create Vault" }
+    let heading = if has_vault { "SSH Vault" } else { "New Vault" }
+    let placeholder = if has_vault { "Passphrase" } else { "Choose passphrase" }
+    let cta = if has_vault { "Unlock" } else { "Create Vault" }
+    let hero_icon = if has_vault { VaultIcon.Lock } else { VaultIcon.Key }
 
-    v.col("locked_wrap", ui.Box { w: .Fill, h: .Fill, gap: 16.0 }) { mut v =>
-        v.col("lock_card", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
-            v.col("lock_copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                v.text("lock_title", heading, title_st)
-                v.text("lock_sub", subtitle, body_st)
+    v.col("locked_root", ui.Box { w: .Fill, h: .Fill, style: frame_st }) { mut v =>
+        // Single clean floating top-right Theme/Settings button (zero theme-name chatter).
+        v.row("locked_top", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.space()
+            draw_circle_chrome_btn(mut v, "theme_btn", s.platform, mode, p, .Palette, p.text, .OpenAppearance)
+        }
+
+        v.space()
+
+        // Centered focal lock/create stack.
+        v.col("locked_hero", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 14.0 }) { mut v =>
+            v.row("emblem_ring", ui.Box { w: .Fixed(64.0), h: .Fixed(64.0), align: .Center, justify: .Center, style: emblem_outer }) { mut v =>
+                v.row("emblem_core", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: emblem_inner }) { mut v =>
+                    draw_icon(mut v, "hero_ic", s.platform, hero_icon, 26.0, p.accent, false)
+                }
             }
-            v.col("pass_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                v.text("pass_lbl", "Passphrase", label_st)
+            v.text("lock_title", heading, title_st)
+        }
+
+        v.spacer("lock_gap", .Fixed(0.0), .Fixed(22.0))
+
+        v.col("lock_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            v.rect("lock_ribbon", ui.Box { w: .Fill, h: .Fixed(3.0), style: ribbon_st })
+            v.col("lock_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_body_st }) { mut v =>
                 v.field(
                     "pass_field",
-                    "Passphrase",
+                    placeholder,
                     s.passphrase_input,
-                    ui.FieldSpec { w: .Fill, h: .Fixed(42.0), style: input_st },
+                    ui.FieldSpec { w: .Fill, h: .Fixed(48.0), style: input_st },
                     |move val| { .PassphraseChanged(move val) },
                 )
+                v.button_box("unlock_submit", cta, .Fill, .Fixed(50.0), primary_st, .UnlockOrCreateVault)
+                if has_vault {
+                    v.row(
+                        "biometric_btn",
+                        ui.Box {
+                            w: .Fill,
+                            h: .Fixed(46.0),
+                            align: .Center,
+                            justify: .Center,
+                            gap: 8.0,
+                            style: secondary_st,
+                        },
+                    ) { mut v =>
+                        v.on_click(.RequestBiometric)
+                        draw_icon(mut v, "bio_ic", s.platform, .Biometric, 17.0, p.secondary, false)
+                        let bio_lbl = v.style(ui.Style {
+                            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+                            color: .Some(p.text),
+                            text_trim: .Cap,
+                        })
+                        v.text("bio_txt", "Biometrics", bio_lbl)
+                    }
+                }
             }
-            v.button_box("unlock_submit", cta, .Fill, .Fixed(44.0), primary_st, .UnlockOrCreateVault)
-            if s.has_existing_vault() {
-                v.button_box("biometric_btn", "Use Biometrics", .Fill, .Fixed(40.0), secondary_st, .RequestBiometric)
+        }
+
+        v.space()
+
+        // Quiet recovery footer when a vault already exists: clear passphrase & start fresh.
+        if has_vault {
+            v.row("locked_footer", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                v.button_styled("forgot_reset_btn", "Forgot passphrase? Reset vault", ghost_reset_st, .OpenResetVault)
             }
         }
     }
 }
 
-/// Minimalist Rex/Tailscale-inspired grouped key list with floating iOS Liquid Glass bar
-/// or Android Material 3 Extended FAB.
-priv fn draw_keys_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+/// Collects distinct roles currently present in `keys` so filter chips never overflow or clutter.
+priv fn active_roles_in(keys: [vault.KeyRecord]) -> Vec<vault.Role> {
+    let out: Vec<vault.Role> = []
+    for k in keys {
+        let seen = false
+        for existing in out {
+            if existing == k.role { seen = true }
+        }
+        if !seen { out.push(k.role.clone()) }
+    }
+    out
+}
+
+/// Screen 2: Primary Keys listing with true 2-layer floating Liquid Glass / M3 Expressive chrome.
+priv fn draw_keys_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
     let .Some(doc) = s.doc else { return }
     let mode = s.theme_choice.mode
-    let ui_theme = s.ui_theme()
+    let is_dark = mode is .Dark
 
-    let section_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
-        color: .Some(p.muted),
+    let scroll_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 76.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 104.0 + s.insets.bottom,
+        specified: true,
+    }
+    let scroll_st = v.style(ui.Style {
+        pad: scroll_pad,
+        overscroll: scroll_overscroll(s.platform),
     })
+
     let name_st = v.style(ui.Style {
-        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD),
         color: .Some(p.text),
+        text_trim: .Cap,
     })
     let mono_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MONO),
-        color: .Some(p.muted),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_TABULAR_MONO, tabular_digits: true },
+        color: .Some(p.text_secondary),
+        text_trim: .Cap,
     })
-    let muted_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
-        color: .Some(p.muted),
+    let mono_chip_st = v.style(ui.Style {
+        bg: .Some(p.surface_pill),
+        radius: 9.0,
+        corners: .Rounded,
+        pad: ui.Insets.xy(9.0, 5.0),
     })
     let group_st = v.style(group_card_style(p, s.platform))
     let div_st = v.style(row_divider_style(p))
-    let row_pad_st = v.style(ui.Style { pad: ui.Insets.xy(16.0, 14.0) })
-    let share_st = v.style(primary_button_style(p, s.platform))
-    let secondary_st = v.style(secondary_button_style(p, s.platform))
-    let danger_st = v.style(danger_button_style(p))
-    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+    let ios_row_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.04)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.08)),
+        pad: ui.Insets.xy(16.0, 14.0),
+    })
 
-    // Compact role filter strip (only shown once at least one key exists to stay uncluttered).
-    if !doc.keys.is_empty() {
-        v.row("role_filters", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            let all_st = v.style(chip_style(p, s.platform, s.filter is .All))
-            v.button_styled("filter_all", "All", all_st, .FilterRole(.All))
-            let presets = vault.Role.presets()
-            for i in 0..presets.len() {
-                let r = presets[i].clone()
-                let active = match s.filter {
-                    .All => false,
-                    .Only { role } => role == r,
+    // Layer 0: Full-bleed scrollable keys content gliding underneath floating top/bottom chrome.
+    v.scroll("keys_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
+        let used_roles = active_roles_in(doc.keys.view_of())
+        // Only show filter strip when keys span at least 2 distinct roles (zero single-role clutter).
+        if used_roles.len() >= 2u64 {
+            v.row("role_filters", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let all_st = v.style(chip_style(p, s.platform, s.filter is .All))
+                v.button_styled("filter_all", "All", all_st, .FilterRole(.All))
+                for i in 0..used_roles.len() {
+                    let r = used_roles[i].clone()
+                    let active = match s.filter {
+                        .All => false,
+                        .Only { role } => role == r,
+                    }
+                    let chip_st = v.style(chip_style(p, s.platform, active))
+                    v.button_styled("filter_${r.slug()}", r.label(), chip_st, .FilterRole(.Only { role: r }))
                 }
-                let chip_st = v.style(chip_style(p, s.platform, active))
-                v.button_styled("filter_${r.slug()}", r.label(), chip_st, .FilterRole(.Only { role: r }))
             }
         }
-    }
 
-    // Main scrollable content layer (solid surfaces beneath floating Liquid Glass / M3 FAB).
-    v.scroll("keys_scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: scroll_st }) { mut v =>
         let matched: Vec<vault.KeyRecord> = []
         for k in doc.keys {
             let keep = match s.filter {
@@ -213,52 +383,50 @@ priv fn draw_keys_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
         }
 
         if matched.is_empty() {
-            let empty_st = v.style(sheet_card_style(p, s.platform, mode))
-            let empty_title = if doc.keys.is_empty() { "No SSH keys yet" } else { "No keys in this role" }
-            let empty_body = if doc.keys.is_empty() {
-                "Tap New Key below, pick a name, and generate your first Ed25519 key."
-            } else {
-                "Switch the filter back to All or create a key for this role."
-            }
-            v.col("empty_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: empty_st }) { mut v =>
-                v.text("empty_title", empty_title, name_st)
-                v.text("empty_body", empty_body, muted_st)
+            // Calm unboxed empty state — zero filler paragraphs.
+            let empty_badge = v.style(ui.Style {
+                bg: .Some(p.accent_soft),
+                border_w: 1.0,
+                border: .Some(p.accent.with_alpha(0.32)),
+                corners: .Circle,
+            })
+            let empty_title_st = v.style(ui.Style {
+                font: ui.Font.sized(20.0, ui.FACE_BOLD),
+                color: .Some(p.text),
+                text_trim: .Cap,
+            })
+            v.col("empty_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets.xy(0.0, 56.0) }) { mut v =>
+                v.row("empty_ic_ring", ui.Box { w: .Fixed(56.0), h: .Fixed(56.0), align: .Center, justify: .Center, style: empty_badge }) { mut v =>
+                    draw_icon(mut v, "empty_ic", s.platform, .Key, 24.0, p.accent, false)
+                }
+                let et = if doc.keys.is_empty() { "No SSH keys" } else { "No matching keys" }
+                v.text("empty_title", et, empty_title_st)
+                draw_secondary_chip(mut v, "empty_alg", "Ed25519", p, false)
             }
         } else {
-            v.text("keys_section", "KEYS (${matched.len()})", section_st)
-            v.col("keys_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
-                for i in 0..matched.len() {
-                    let rec = matched[i]
-                    if i > 0u64 {
-                        v.rect("div_${i}", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
-                    }
-                    let confirming = match s.pending_delete_id {
-                        .Some(pid) => pid == rec.id.value,
-                        .None => false,
-                    }
-                    v.col("key_${rec.id.value}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: row_pad_st }) { mut v =>
-                        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                            v.text("name", rec.label, name_st)
-                            ui.kit.badge(mut v, "role", rec.role.label(), role_badge_tone(rec.role), ui_theme)
-                            v.space()
-                            v.text("alg", rec.algorithm.display_name(), muted_st)
+            match s.platform {
+                .IosLiquidGlass => {
+                    // Single insetGrouped solid Squircle card with 0.5pt inset hairlines.
+                    v.col("keys_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
+                        for i in 0..matched.len() {
+                            let rec = matched[i]
+                            if i > 0u64 {
+                                v.row("div_row_${i}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 32.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                                    v.rect("div_${i}", ui.Box { w: .Fill, h: .Fixed(0.5), style: div_st })
+                                }
+                            }
+                            draw_key_row(mut v, s.platform, p, is_dark, rec, ios_row_st, name_st, mono_st, mono_chip_st, false)
                         }
-                        v.text("fp", compact_fingerprint(rec.fingerprint), mono_st)
-                        if confirming {
-                            v.row("confirm_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                                v.text("confirm_q", "Delete key?", muted_st)
-                                v.space()
-                                v.button_styled("cancel_del", "Cancel", secondary_st, .CancelInlineDelete)
-                                v.button_styled("confirm_del", "Delete", danger_st, .ConfirmDelete(rec.id.value.clone()))
-                            }
-                        } else {
-                            v.row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                                v.button_styled("share", "Share", share_st, .SharePublicKey(rec.id.value.clone()))
-                                v.button_styled("copy", "Copy", secondary_st, .CopyPublicKey(rec.id.value.clone()))
-                                v.button_styled("details", "Details", secondary_st, .OpenDetail(rec.id.value.clone()))
-                                v.space()
-                                v.button_styled("delete", "Delete", danger_st, .RequestInlineDelete(rec.id.value.clone()))
-                            }
+                    }
+                }
+                .AndroidMaterial3 => {
+                    // Material 3 Expressive segmented card stack with 3dp canvas gaps.
+                    v.col("keys_group", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                        let total = matched.len()
+                        for i in 0..total {
+                            let rec = matched[i]
+                            let tile_st = v.style(m3_segmented_tile_style(p, i, total))
+                            draw_key_row(mut v, s.platform, p, is_dark, rec, tile_st, name_st, mono_st, mono_chip_st, true)
                         }
                     }
                 }
@@ -266,282 +434,836 @@ priv fn draw_keys_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
         }
     }
 
-    // Bottom action chrome: floating Liquid Glass capsule bar on iOS, M3 Extended FAB on Android.
-    let fab_btn_st = v.style(fab_style(p, s.platform, mode))
-    match s.platform {
-        .IosLiquidGlass => {
-            let bar_st = v.style(floating_bar_style(p, s.platform, mode))
-            v.row("glass_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: bar_st }) { mut v =>
-                let summary = if doc.keys.len() == 1u64 { "1 key stored" } else { "${doc.keys.len()} keys stored" }
-                v.text("bar_count", summary, muted_st)
-                v.space()
-                v.button_styled("new_key_btn", "+ New Key", fab_btn_st, .OpenGenerate)
+    // Layer 1: Floating top bar (status dot + "Keys" + complementary count pill | Lock + Settings).
+    let top_bar_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 14.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 0.0,
+        specified: true,
+    }
+    let top_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: top_bar_pad })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(26.0, ui.FACE_BOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+        overlay: true,
+        blocks_input: false,
+    })
+    let live_dot_st = v.style(ui.Style {
+        bg: .Some(p.secondary),
+        corners: .Circle,
+        overlay: true,
+        blocks_input: false,
+    })
+
+    v.row("keys_top_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: top_layer_st }) { mut v =>
+        v.row("keys_title_grp", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.rect("live_dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: live_dot_st })
+            v.text("keys_title", "Keys", title_st)
+            if !doc.keys.is_empty() {
+                draw_secondary_chip(mut v, "key_cnt", "${doc.keys.len()}", p, true)
             }
         }
-        .AndroidMaterial3 => {
-            v.row("m3_fab_row", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                let summary = if doc.keys.len() == 1u64 { "1 key on device" } else { "${doc.keys.len()} keys on device" }
-                v.text("m3_count", summary, muted_st)
-                v.space()
-                v.button_styled("new_key_btn", "+ New Key", fab_btn_st, .OpenGenerate)
-            }
+        v.space()
+        draw_circle_chrome_btn(mut v, "lock_btn", s.platform, mode, p, .Lock, p.text, .LockVault)
+        draw_circle_chrome_btn(mut v, "theme_btn", s.platform, mode, p, .Palette, p.text, .OpenAppearance)
+    }
+
+    // Layer 2: Floating bottom thumb-zone primary CTA (+ New Key).
+    let bot_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 0.0,
+        right: 20.0 + s.insets.right,
+        bottom: 18.0 + s.insets.bottom,
+        specified: true,
+    }
+    let bot_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: bot_pad })
+    let fab_st = v.style(fab_style(p, s.platform, mode))
+    let fab_lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.accent_fg),
+        text_trim: .Cap,
+        overlay: true,
+        blocks_input: false,
+    })
+
+    v.col("keys_bot_layer", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, style: bot_layer_st }) { mut v =>
+        v.row("new_key_btn", ui.Box { w: .Hug, h: .Fixed(54.0), align: .Center, gap: 8.0, style: fab_st }) { mut v =>
+            v.on_click(.OpenGenerate)
+            draw_icon(mut v, "fab_plus", s.platform, .Plus, 18.0, p.accent_fg, true)
+            v.text("fab_lbl", "New Key", fab_lbl_st)
         }
     }
 }
 
-/// Fast minimalist Generate Key view: enter key name, optionally pick a role, click Generate.
-priv fn draw_generate_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
-    let mode = s.theme_choice.mode
-    let card_st = v.style(sheet_card_style(p, s.platform, mode))
-    let title_st = v.style(ui.Style {
-        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
-        color: .Some(p.text),
-    })
-    let sub_st = v.style(ui.Style {
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
-        color: .Some(p.muted),
-    })
-    let lbl_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-        color: .Some(p.muted),
-    })
-    let input_st = v.style(field_style(p, s.platform))
-    let primary_st = v.style(primary_button_style(p, s.platform))
-    let secondary_st = v.style(secondary_button_style(p, s.platform))
-    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+/// Renders one calm, zero-noise SSH key row: tap row to inspect Detail; 1-tap circular icons
+/// for Copy, Share (accent-highlighted), and Delete (opens destructive modal).
+priv fn draw_key_row(
+    mut v: ui.View<Msg>,
+    platform: PlatformStyle,
+    p: Palette,
+    is_dark: bool,
+    rec: vault.KeyRecord,
+    row_st: ui.StyleId,
+    name_st: ui.StyleId,
+    mono_st: ui.StyleId,
+    mono_chip_st: ui.StyleId,
+    recessed_fp: bool,
+) {
+    let rc = role_color(p, rec.role)
+    let dot_st = v.style(status_dot_style(rc))
 
-    v.scroll("gen_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
-        v.col("gen_card", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
-            v.col("gen_hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                v.text("gen_title", "New SSH Key", title_st)
-                v.text("gen_sub", "Give the key a name and tap Generate. Private material stays encrypted in your vault.", sub_st)
+    v.col("key_${rec.id.value}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: row_st }) { mut v =>
+        // Top half: tap to open full Key Detail.
+        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.on_click(.OpenDetail(rec.id.value.clone()))
+            v.rect("rdot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
+            v.text("name", rec.label, name_st)
+            v.space()
+            draw_role_pill(mut v, "role", rec.role, p, is_dark)
+            draw_icon(mut v, "chev", platform, .ChevronRight, 13.0, p.muted, false)
+        }
+
+        // Bottom half: crisp mono fingerprint + compact icon-only Copy / Share / Delete.
+        v.row("bot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            if recessed_fp {
+                v.row("fp_well", ui.Box { w: .Hug, h: .Hug, align: .Center, style: mono_chip_st }) { mut v =>
+                    v.text("fp", compact_fingerprint(rec.fingerprint), mono_st)
+                }
+            } else {
+                v.row("fp_ind", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 18.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.text("fp", compact_fingerprint(rec.fingerprint), mono_st)
+                }
             }
+            v.space()
+            draw_row_icon_btn(
+                mut v,
+                "copy",
+                platform,
+                .Copy,
+                p.text_secondary,
+                p.surface_pill,
+                p.border,
+                ui.Color.over_srgb(p.surface_pill, p.text, 0.08),
+                ui.Color.over_srgb(p.surface_pill, p.text, 0.14),
+                .CopyPublicKey(rec.id.value.clone()),
+            )
+            draw_row_icon_btn(
+                mut v,
+                "share",
+                platform,
+                .Share,
+                p.accent,
+                p.accent_soft,
+                p.accent.with_alpha(0.35),
+                ui.Color.over_srgb(p.accent_soft, p.accent, 0.14),
+                ui.Color.over_srgb(p.accent_soft, p.accent, 0.24),
+                .SharePublicKey(rec.id.value.clone()),
+            )
+            draw_row_icon_btn(
+                mut v,
+                "delete",
+                platform,
+                .Trash,
+                p.muted,
+                p.surface_pill,
+                p.border,
+                p.danger_soft,
+                ui.Color.over_srgb(p.danger_soft, p.danger, 0.18),
+                .RequestInlineDelete(rec.id.value.clone()),
+            )
+        }
+    }
+}
 
-            v.col("name_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                v.text("name_lbl", "Key name", lbl_st)
+/// Screen 3: Fast zero-noise Generate Key sheet (name + optional role tap -> Generate).
+priv fn draw_generate_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let top_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 14.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 0.0,
+        specified: true,
+    }
+    let scroll_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 76.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 100.0 + s.insets.bottom,
+        specified: true,
+    }
+    let bot_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 0.0,
+        right: 20.0 + s.insets.right,
+        bottom: 18.0 + s.insets.bottom,
+        specified: true,
+    }
+
+    let scroll_st = v.style(ui.Style { pad: scroll_pad, overscroll: scroll_overscroll(s.platform) })
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let card_pad = v.style(ui.Style { pad: ui.Insets.all(14.0) })
+    let ribbon_st = v.style(accent_ribbon_style(p))
+    let eyebrow_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        color: .Some(p.muted),
+        pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true },
+    })
+    let input_st = v.style(field_style(p, s.platform, false))
+    let div_st = v.style(row_divider_style(p))
+    let top_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: top_pad })
+    let nav_title_st = v.style(ui.Style {
+        font: ui.Font.sized(20.0, ui.FACE_BOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+        overlay: true,
+        blocks_input: false,
+    })
+
+    // Layer 0: Scrollable form sections.
+    v.scroll("gen_scroll", ui.Box { w: .Fill, h: .Fill, gap: 20.0, style: scroll_st }) { mut v =>
+        // Section 1: Key Name (prominent, dual-accent top bar).
+        v.col("name_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            v.rect("gen_ribbon", ui.Box { w: .Fill, h: .Fixed(3.0), style: ribbon_st })
+            v.col("name_inner", ui.Box { w: .Fill, h: .Hug, style: card_pad }) { mut v =>
                 v.field(
                     "draft_label",
                     "Key name",
                     s.draft_label,
-                    ui.FieldSpec { w: .Fill, h: .Fixed(42.0), style: input_st },
+                    ui.FieldSpec { w: .Fill, h: .Fixed(48.0), style: input_st },
                     |move val| { .DraftLabelChanged(move val) },
                 )
             }
+        }
 
-            v.col("role_group", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                v.text("role_lbl", "Role", lbl_st)
-                v.row("role_row_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    let presets = vault.Role.presets()
-                    for i in 0..3u64 {
-                        let r = presets[i].clone()
-                        let active = s.draft_custom_role.trim().is_empty() && s.draft_role == r
-                        let st = v.style(chip_style(p, s.platform, active))
-                        v.button_styled("pick_${r.slug()}", r.label(), st, .SelectDraftRole(r))
-                    }
-                }
-                v.row("role_row_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    let presets = vault.Role.presets()
-                    for i in 3..presets.len() {
-                        let r = presets[i].clone()
-                        let active = s.draft_custom_role.trim().is_empty() && s.draft_role == r
-                        let st = v.style(chip_style(p, s.platform, active))
-                        v.button_styled("pick_${r.slug()}", r.label(), st, .SelectDraftRole(r))
-                    }
+        // Section 2: Role presets (2x3 vibrant dot-labeled chips).
+        v.col("role_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.text("role_eyebrow", "ROLE", eyebrow_st)
+            v.col("role_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                v.col("role_inner", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_pad }) { mut v =>
+                    draw_role_grid(mut v, s.platform, p, s.draft_role, s.draft_custom_role.trim().is_empty(), "")
                 }
             }
+        }
 
-            v.col("custom_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                v.text("custom_lbl", "Custom role (optional)", lbl_st)
-                v.field(
-                    "draft_custom_role",
-                    "Custom role",
-                    s.draft_custom_role,
-                    ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: input_st },
-                    |move val| { .DraftCustomRoleChanged(move val) },
-                )
+        // Section 3: Quiet optional fields grouped cleanly inside one card.
+        v.col("opt_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.text("opt_eyebrow", "OPTIONAL", eyebrow_st)
+            v.col("opt_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+                v.col("opt_inner", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_pad }) { mut v =>
+                    v.field(
+                        "draft_custom_role",
+                        "Custom role",
+                        s.draft_custom_role,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(44.0), style: input_st },
+                        |move val| { .DraftCustomRoleChanged(move val) },
+                    )
+                    v.rect("opt_div", ui.Box { w: .Fill, h: .Fixed(0.5), style: div_st })
+                    v.field(
+                        "draft_comment",
+                        "Comment",
+                        s.draft_comment,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(44.0), style: input_st },
+                        |move val| { .DraftCommentChanged(move val) },
+                    )
+                }
             }
+        }
+    }
 
-            v.col("comment_group", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                v.text("comment_lbl", "Comment (optional)", lbl_st)
-                v.field(
-                    "draft_comment",
-                    "Comment",
-                    s.draft_comment,
-                    ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: input_st },
-                    |move val| { .DraftCommentChanged(move val) },
-                )
-            }
+    // Layer 1: Single clean floating top bar.
+    v.row("gen_top_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: top_layer_st }) { mut v =>
+        draw_circle_chrome_btn(mut v, "gen_cancel", s.platform, mode, p, .Close, p.text, .CancelGenerate)
+        v.text("gen_title", "New Key", nav_title_st)
+        v.space()
+        draw_secondary_chip(mut v, "gen_alg", "Ed25519", p, true)
+    }
 
-            v.row("gen_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                v.button_styled("gen_cancel", "Cancel", secondary_st, .CancelGenerate)
-                v.space()
-                v.button_styled("gen_submit", "Generate", primary_st, .SubmitGenerate)
+    // Layer 2: Floating thumb-zone Generate CTA.
+    let can_submit = !s.draft_label.trim().is_empty()
+    let bot_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: bot_pad })
+    let cta_base = primary_button_style(p, s.platform)
+    let cta_st = v.style(ui.Style {
+        opacity: if can_submit { 1.0 } else { 0.48 },
+        overlay: true,
+        ..cta_base
+    })
+    v.col("gen_bot", ui.Box { w: .Fill, h: .Fill, justify: .End, style: bot_layer_st }) { mut v =>
+        v.button_box("gen_submit", "Generate", .Fill, .Fixed(52.0), cta_st, .SubmitGenerate)
+    }
+}
+
+/// 2x3 equal-width role selector grid shared by Generate (`target_key_id == ""`) and Detail.
+priv fn draw_role_grid(
+    mut v: ui.View<Msg>,
+    platform: PlatformStyle,
+    p: Palette,
+    selected: vault.Role,
+    allow_highlight: bool,
+    target_key_id: str,
+) {
+    let presets = vault.Role.presets()
+    for row_ix in 0..2u64 {
+        let start = row_ix * 3u64
+        v.row("rgrid_${row_ix}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for col_ix in 0..3u64 {
+                let idx = start + col_ix
+                if idx < presets.len() {
+                    let r = presets[idx].clone()
+                    let active = allow_highlight && selected == r
+                    let rc = role_color(p, r)
+                    let base = chip_style(p, platform, active)
+                    let pill_st = v.style(ui.Style {
+                        border: .Some(if active { rc } else { p.border }),
+                        bg: .Some(if active { rc.with_alpha(0.16) } else { p.surface_pill }),
+                        ..base
+                    })
+                    let dot_st = v.style(status_dot_style(rc))
+                    let txt_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+                        color: .Some(if active { rc } else { p.text_secondary }),
+                        text_trim: .Cap,
+                    })
+                    let msg = if target_key_id.is_empty() {
+                        Msg.SelectDraftRole(r.clone())
+                    } else {
+                        Msg.ReassignRole { key_id: target_key_id.clone(), role: r.clone() }
+                    }
+                    v.row(
+                        "role_${r.slug()}",
+                        ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, justify: .Center, gap: 6.0, style: pill_st },
+                    ) { mut v =>
+                        v.on_click(move msg)
+                        v.rect("d", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+                        v.text("t", r.label(), txt_st)
+                    }
+                }
             }
         }
     }
 }
 
-/// Key Detail view for inspecting the full public key, reassigning roles, sharing, and deleting.
-priv fn draw_detail_view(s: Model, p: Palette, key_id: str, confirm_delete: bool, mut v: ui.View<Msg>) {
+/// Screen 4: Tailscale/Rex-inspired Key Detail view with 1-tap Share, Copy, Fingerprint copy,
+/// Role reassignment, and isolated Danger action opening the destructive confirmation modal.
+priv fn draw_detail_screen(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg>) {
     let mode = s.theme_choice.mode
-    let ui_theme = s.ui_theme()
-    let secondary_st = v.style(secondary_button_style(p, s.platform))
-
+    let is_dark = mode is .Dark
     let .Some(rec) = find_unlocked_key(s, key_id) else {
-        v.button_styled("missing_back", "Back to Keys", secondary_st, .BackToKeys)
+        let sec_st = v.style(secondary_button_style(p, s.platform))
+        v.col("missing_wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.button_styled("missing_back", "Back", sec_st, .BackToKeys)
+        }
         return
     }
 
-    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let top_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 14.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 0.0,
+        specified: true,
+    }
+    let scroll_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 76.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 36.0 + s.insets.bottom,
+        specified: true,
+    }
+
+    let scroll_st = v.style(ui.Style { pad: scroll_pad, overscroll: scroll_overscroll(s.platform) })
+    let top_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: top_pad })
     let title_st = v.style(ui.Style {
-        font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD),
+        font: ui.Font.sized(26.0, ui.FACE_BOLD),
         color: .Some(p.text),
+        text_trim: .Cap,
     })
-    let lbl_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    let eyebrow_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
         color: .Some(p.muted),
     })
     let mono_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MONO),
+        font: ui.Font { size_pt: 12.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true },
         color: .Some(p.text),
     })
-    let primary_st = v.style(primary_button_style(p, s.platform))
-    let danger_st = v.style(danger_button_style(p))
+    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let ribbon_st = v.style(accent_ribbon_style(p))
+    let pad_st = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    let tap_pad_st = v.style(ui.Style {
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.04)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.08)),
+        pad: ui.Insets.all(16.0),
+    })
+    let code_well_st = v.style(ui.Style {
+        bg: .Some(p.bg),
+        border_w: 1.0,
+        border: .Some(p.border),
+        radius: 14.0,
+        corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
+        pad: ui.Insets.all(12.0),
+    })
     let div_st = v.style(row_divider_style(p))
-    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
+    let primary_st = v.style(primary_button_style(p, s.platform))
+    let secondary_st = v.style(secondary_button_style(p, s.platform))
+    let primary_lbl = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.accent_fg),
+        text_trim: .Cap,
+    })
+    let sec_lbl = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+    })
+    let danger_row_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        hover_bg: .Some(p.danger_soft),
+        pressed_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.14)),
+        border_w: 1.0,
+        border: .Some(p.danger.with_alpha(0.28)),
+        radius: if s.platform is .IosLiquidGlass { 26.0 } else { 24.0 },
+        corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
+        pad: ui.Insets.xy(16.0, 15.0),
+    })
+    let danger_lbl = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.danger),
+        text_trim: .Cap,
+    })
 
-    v.scroll("detail_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
-        v.row("detail_nav", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            v.button_styled("detail_back", "Back", secondary_st, .BackToKeys)
-            v.space()
-            ui.kit.badge(mut v, "detail_role", rec.role.label(), role_badge_tone(rec.role), ui_theme)
-        }
-
-        v.col("detail_card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+    // Layer 0: Scrollable Detail view.
+    v.scroll("detail_scroll", ui.Box { w: .Fill, h: .Fill, gap: 18.0, style: scroll_st }) { mut v =>
+        // Unboxed Identity Hero (no internal revision clutter).
+        v.col("detail_hero", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("hero_chips", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                draw_role_pill(mut v, "hero_role", rec.role, p, is_dark)
+                draw_secondary_chip(mut v, "hero_alg", rec.algorithm.display_name(), p, false)
+            }
             v.text("detail_title", rec.label, title_st)
-            v.text("detail_meta", "${rec.algorithm.display_name()}  |  revision ${rec.revision}", lbl_st)
-            v.rect("d1", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
-            v.text("fp_lbl", "Fingerprint", lbl_st)
-            v.text("fp_val", rec.fingerprint, mono_st)
-            v.text("pub_lbl", "OpenSSH Public Key", lbl_st)
-            v.text("pub_val", rec.public_key_line, mono_st)
-            v.row("detail_share_row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
-                v.button_box("detail_share", "Share Public Key", .Fill, .Fixed(42.0), primary_st, .SharePublicKey(rec.id.value.clone()))
-                v.button_box("detail_copy", "Copy", .Hug, .Fixed(42.0), secondary_st, .CopyPublicKey(rec.id.value.clone()))
+        }
+
+        // Primary Share & Copy capsules.
+        v.row("detail_ctas", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row(
+                "detail_share",
+                ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, justify: .Center, gap: 8.0, style: primary_st },
+            ) { mut v =>
+                v.on_click(.SharePublicKey(rec.id.value.clone()))
+                draw_icon(mut v, "ds_ic", s.platform, .Share, 17.0, p.accent_fg, false)
+                v.text("ds_t", "Share", primary_lbl)
+            }
+            v.row(
+                "detail_copy",
+                ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, justify: .Center, gap: 8.0, style: secondary_st },
+            ) { mut v =>
+                v.on_click(.CopyPublicKey(rec.id.value.clone()))
+                draw_icon(mut v, "dc_ic", s.platform, .Copy, 17.0, p.text, false)
+                v.text("dc_t", "Copy", sec_lbl)
             }
         }
 
-        v.col("role_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
-            v.text("role_title", "Role", lbl_st)
-            v.row("reassign_a", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 0..3u64 {
-                    let r = presets[i].clone()
-                    let st = v.style(chip_style(p, s.platform, rec.role == r))
-                    v.button_styled("set_${r.slug()}", r.label(), st, .ReassignRole { key_id: rec.id.value.clone(), role: r })
+        // Public Credentials card (tap Fingerprint or Public Key block to copy instantly).
+        v.col("cred_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            v.rect("cred_ribbon", ui.Box { w: .Fill, h: .Fixed(3.0), style: ribbon_st })
+            v.col("fp_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: tap_pad_st }) { mut v =>
+                v.on_click(.CopyFingerprint(rec.id.value.clone()))
+                v.row("fp_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("fp_lbl", "FINGERPRINT", eyebrow_st)
+                    v.space()
+                    draw_icon(mut v, "fp_cp", s.platform, .Copy, 14.0, p.muted, false)
                 }
+                v.text("fp_val", rec.fingerprint, mono_st)
             }
-            v.row("reassign_b", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let presets = vault.Role.presets()
-                for i in 3..presets.len() {
-                    let r = presets[i].clone()
-                    let st = v.style(chip_style(p, s.platform, rec.role == r))
-                    v.button_styled("set_${r.slug()}", r.label(), st, .ReassignRole { key_id: rec.id.value.clone(), role: r })
+            v.rect("cred_div", ui.Box { w: .Fill, h: .Fixed(0.5), style: div_st })
+            v.col("pub_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: tap_pad_st }) { mut v =>
+                v.on_click(.CopyPublicKey(rec.id.value.clone()))
+                v.row("pub_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.text("pub_lbl", "OPENSSH PUBLIC KEY", eyebrow_st)
+                    v.space()
+                    draw_icon(mut v, "pub_cp", s.platform, .Copy, 14.0, p.muted, false)
+                }
+                v.col("pub_well", ui.Box { w: .Fill, h: .Hug, style: code_well_st }) { mut v =>
+                    v.text("pub_val", rec.public_key_line, mono_st)
                 }
             }
         }
 
-        v.col("danger_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
-            if confirm_delete {
-                v.text("confirm_msg", "Delete this SSH key permanently from the vault?", lbl_st)
-                v.row("confirm_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    v.button_styled("del_cancel", "Cancel", secondary_st, .CancelDelete)
-                    v.button_styled("del_confirm", "Delete Permanently", danger_st, .ConfirmDelete(rec.id.value.clone()))
+        // Role Reassignment card.
+        v.col("role_card", ui.Box { w: .Fill, h: .Hug, style: card_st }) { mut v =>
+            v.col("role_inner", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: pad_st }) { mut v =>
+                v.text("role_hdr", "ROLE", eyebrow_st)
+                draw_role_grid(mut v, s.platform, p, rec.role, true, rec.id.value.clone())
+            }
+        }
+
+        // Isolated Danger section at bottom (opens destructive Delete Key modal).
+        v.spacer("danger_sep", .Fixed(0.0), .Fixed(6.0))
+        v.row(
+            "del_prompt",
+            ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 8.0, style: danger_row_st },
+        ) { mut v =>
+            v.on_click(.PromptDelete(rec.id.value.clone()))
+            draw_icon(mut v, "del_ic", s.platform, .Trash, 16.0, p.danger, false)
+            v.text("del_txt", "Delete Key", danger_lbl)
+        }
+    }
+
+    // Layer 1: Single clean floating top bar.
+    v.row("detail_top_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, style: top_layer_st }) { mut v =>
+        draw_circle_chrome_btn(mut v, "detail_back", s.platform, mode, p, .Back, p.text, .BackToKeys)
+        v.space()
+        draw_circle_chrome_btn(mut v, "detail_top_share", s.platform, mode, p, .Share, p.accent, .SharePublicKey(rec.id.value.clone()))
+    }
+}
+
+/// Screen 5: Settings & Appearance (Light/Dark switcher, 3 popping themes per mode with
+/// 4-orb complementary palette previews, Lock Vault, and destructive Reset Vault).
+priv fn draw_appearance_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
+    let mode = s.theme_choice.mode
+    let top_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 14.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 0.0,
+        specified: true,
+    }
+    let scroll_pad = ui.Insets {
+        left: 20.0 + s.insets.left,
+        top: 76.0 + s.insets.top,
+        right: 20.0 + s.insets.right,
+        bottom: 36.0 + s.insets.bottom,
+        specified: true,
+    }
+
+    let scroll_st = v.style(ui.Style { pad: scroll_pad, overscroll: scroll_overscroll(s.platform) })
+    let top_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: top_pad })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(24.0, ui.FACE_BOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+        overlay: true,
+        blocks_input: false,
+    })
+    let eyebrow_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
+        color: .Some(p.muted),
+        pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true },
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD),
+        color: .Some(p.text),
+        text_trim: .Cap,
+    })
+    let tag_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+        color: .Some(p.muted),
+        text_trim: .Cap,
+    })
+    let seg_track_st = v.style(ui.Style {
+        bg: .Some(p.surface_pill),
+        border_w: 1.0,
+        border: .Some(p.border),
+        corners: .Capsule,
+        pad: ui.Insets.all(4.0),
+    })
+    let seg_active_st = v.style(ui.Style {
+        bg: .Some(p.accent),
+        color: .Some(p.accent_fg),
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+        text_trim: .Cap,
+        corners: .Capsule,
+        animate: true,
+    })
+    let seg_idle_st = v.style(ui.Style {
+        color: .Some(p.text_secondary),
+        hover_bg: .Some(ui.Color.over_srgb(p.surface_pill, p.text, 0.05)),
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+        text_trim: .Cap,
+        corners: .Capsule,
+        animate: true,
+    })
+    let group_st = v.style(group_card_style(p, s.platform))
+    let div_st = v.style(row_divider_style(p))
+
+    // Layer 0: Scrollable Appearance & Vault controls.
+    v.scroll("appearance_scroll", ui.Box { w: .Fill, h: .Fill, gap: 22.0, style: scroll_st }) { mut v =>
+        // Segmented Dark / Light switcher.
+        v.col("mode_sec", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.text("mode_eyebrow", "THEME", eyebrow_st)
+            v.row("mode_seg", ui.Box { w: .Fill, h: .Fixed(46.0), gap: 4.0, style: seg_track_st }) { mut v =>
+                let dark_st = if mode is .Dark { seg_active_st } else { seg_idle_st }
+                let light_st = if mode is .Light { seg_active_st } else { seg_idle_st }
+                v.button_box("mode_dark", "Dark", .Fill, .Fill, dark_st, .SelectThemeMode(.Dark))
+                v.button_box("mode_light", "Light", .Fill, .Fill, light_st, .SelectThemeMode(.Light))
+            }
+
+            // 3 high-pop themes for the selected mode.
+            let variants = ThemeVariant.for_mode(mode)
+            let active_variant = s.theme_choice.active()
+            v.col("variants_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
+                for i in 0..variants.len() {
+                    let variant = variants[i]
+                    let vp = palette_for(variant)
+                    let selected = variant == active_variant
+                    if i > 0u64 {
+                        v.row("vdiv_w_${i}", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                            v.rect("vdiv_${i}", ui.Box { w: .Fill, h: .Fixed(0.5), style: div_st })
+                        }
+                    }
+                    let row_bg = if selected { p.accent_soft } else { p.surface }
+                    let row_st = v.style(ui.Style {
+                        bg: .Some(row_bg),
+                        hover_bg: .Some(ui.Color.over_srgb(row_bg, p.text, 0.05)),
+                        pressed_bg: .Some(ui.Color.over_srgb(row_bg, p.text, 0.10)),
+                        pad: ui.Insets.xy(16.0, 14.0),
+                    })
+                    let sw_bg = v.style(ui.Style { bg: .Some(vp.bg), border_w: 1.0, border: .Some(vp.border), corners: .Circle })
+                    let sw_sf = v.style(ui.Style { bg: .Some(vp.surface_elevated), border_w: 1.0, border: .Some(vp.border), corners: .Circle })
+                    let sw_ac = v.style(ui.Style { bg: .Some(vp.accent), corners: .Circle })
+                    let sw_sc = v.style(ui.Style { bg: .Some(vp.secondary), corners: .Circle })
+
+                    v.row("theme_${variant.label()}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 14.0, style: row_st }) { mut v =>
+                        v.on_click(.SelectThemeVariant(variant))
+                        // 4-orb jewel swatch: substrate + elevated surface + primary + complementary secondary.
+                        v.row("swatches", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.rect("s_bg", ui.Box { w: .Fixed(13.0), h: .Fixed(13.0), style: sw_bg })
+                            v.rect("s_sf", ui.Box { w: .Fixed(13.0), h: .Fixed(13.0), style: sw_sf })
+                            v.rect("s_ac", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: sw_ac })
+                            v.rect("s_sc", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: sw_sc })
+                        }
+                        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                            v.text("name", variant.label(), name_st)
+                            v.text("tag", variant.tagline(), tag_st)
+                        }
+                        if selected {
+                            draw_icon(mut v, "chk", s.platform, .Check, 16.0, p.accent, false)
+                        }
+                    }
                 }
-            } else {
-                v.button_styled("del_prompt", "Delete Key", danger_st, .PromptDelete(rec.id.value.clone()))
+            }
+        }
+
+        // Vault Management section (Lock + Destructive Reset Vault).
+        if s.has_existing_vault() || s.is_unlocked() {
+            v.col("vault_sec", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.text("vault_eyebrow", "VAULT", eyebrow_st)
+                if s.is_unlocked() {
+                    let lock_row_st = v.style(ui.Style {
+                        bg: .Some(p.surface),
+                        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.05)),
+                        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.10)),
+                        border_w: 1.0,
+                        border: .Some(p.border),
+                        radius: if s.platform is .IosLiquidGlass { 26.0 } else { 24.0 },
+                        corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
+                        pad: ui.Insets.xy(16.0, 15.0),
+                    })
+                    v.row("settings_lock", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: lock_row_st }) { mut v =>
+                        v.on_click(.LockVault)
+                        draw_icon(mut v, "sl_ic", s.platform, .Lock, 17.0, p.secondary, false)
+                        v.text("sl_txt", "Lock Vault", name_st)
+                        v.space()
+                        draw_icon(mut v, "sl_ch", s.platform, .ChevronRight, 13.0, p.muted, false)
+                    }
+                }
+
+                let reset_row_st = v.style(ui.Style {
+                    bg: .Some(p.surface),
+                    hover_bg: .Some(p.danger_soft),
+                    pressed_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.14)),
+                    border_w: 1.0,
+                    border: .Some(p.danger.with_alpha(0.32)),
+                    radius: if s.platform is .IosLiquidGlass { 26.0 } else { 24.0 },
+                    corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
+                    pad: ui.Insets.xy(16.0, 15.0),
+                })
+                let reset_lbl_st = v.style(ui.Style {
+                    font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD),
+                    color: .Some(p.danger),
+                    text_trim: .Cap,
+                })
+                v.row("reset_vault_btn", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: reset_row_st }) { mut v =>
+                    v.on_click(.OpenResetVault)
+                    draw_icon(mut v, "rv_ic", s.platform, .Warning, 17.0, p.danger, false)
+                    v.col("rv_meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                        v.text("rv_txt", "Reset Vault", reset_lbl_st)
+                        v.text("rv_sub", "Clears passphrase and deletes all keys", tag_st)
+                    }
+                    draw_icon(mut v, "rv_ch", s.platform, .ChevronRight, 13.0, p.danger, false)
+                }
+            }
+        }
+    }
+
+    // Layer 1: Single clean floating top bar.
+    v.row("app_top_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, style: top_layer_st }) { mut v =>
+        v.text("settings_title", "Settings", title_st)
+        v.space()
+        draw_circle_chrome_btn(mut v, "theme_btn", s.platform, mode, p, .Check, p.accent, .CloseAppearance)
+    }
+}
+
+/// Modal Overlay: Unmistakable destructive confirmation before deleting one SSH key.
+priv fn draw_delete_key_modal(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg>) {
+    let .Some(rec) = find_unlocked_key(s, key_id) else { return }
+    let mode = s.theme_choice.mode
+    let scrim_st = v.style(modal_scrim_style(mode))
+    let panel_st = v.style(modal_panel_style(p, s.platform, mode))
+    let emblem_st = v.style(ui.Style {
+        bg: .Some(p.danger_soft),
+        border_w: 1.0,
+        border: .Some(p.danger.with_alpha(0.32)),
+        corners: .Circle,
+        overlay: true,
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(20.0, ui.FACE_BOLD),
+        color: .Some(p.text),
+        text_align: .Some(.Center),
+        overlay: true,
+    })
+    let body_st = v.style(ui.Style {
+        font: ui.Font.sized(13.5, ui.FACE_REGULAR),
+        color: .Some(p.text_secondary),
+        text_align: .Some(.Center),
+        overlay: true,
+    })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(p.bg.with_alpha(0.72)),
+        border_w: 1.0,
+        border: .Some(p.border),
+        radius: 12.0,
+        corners: .Rounded,
+        pad: ui.Insets.xy(12.0, 8.0),
+        overlay: true,
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_TABULAR_MONO, tabular_digits: true },
+        color: .Some(p.text_secondary),
+        overlay: true,
+    })
+    let cancel_base = secondary_button_style(p, s.platform)
+    let cancel_st = v.style(ui.Style { overlay: true, ..cancel_base })
+    let erase_st = v.style(danger_solid_button_style(p, true, true))
+
+    let btn_row_st = v.style(ui.Style { overlay: true, blocks_input: false })
+
+    v.stack("del_scrim_stack", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CancelDelete)
+        v.rect("del_backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+        v.on_click(.CancelDelete)
+        v.col(
+            "del_scrim",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 24.0), style: btn_row_st },
+        ) { mut v =>
+            v.col(
+                "del_modal",
+                ui.Box { w: .Fill, h: .Hug, max_w: 360.0, align: .Center, gap: 14.0, style: panel_st },
+            ) { mut v =>
+                v.describe_dialog()
+                v.row("del_emb", ui.Box { w: .Fixed(48.0), h: .Fixed(48.0), align: .Center, justify: .Center, style: emblem_st }) { mut v =>
+                    draw_icon(mut v, "del_m_ic", s.platform, .Trash, 21.0, p.danger, true)
+                }
+                v.text("del_m_title", "Delete ${rec.label}?", title_st)
+                v.text("del_m_body", "Permanently removes this private key from the device.", body_st)
+                v.row("del_m_fp", ui.Box { w: .Hug, h: .Hug, style: pill_st }) { mut v =>
+                    v.text("del_m_fp_t", compact_fingerprint(rec.fingerprint), mono_st)
+                }
+                v.row("del_m_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: btn_row_st }) { mut v =>
+                    v.button_box("del_m_cancel", "Cancel", .Fill, .Fixed(46.0), cancel_st, .CancelDelete)
+                    v.button_box("del_m_confirm", "Delete Key", .Fill, .Fixed(46.0), erase_st, .ConfirmDelete(rec.id.value.clone()))
+                }
             }
         }
     }
 }
 
-/// Appearance view letting users toggle Light/Dark mode and select among 3 themes per mode.
-priv fn draw_appearance_view(s: Model, p: Palette, mut v: ui.View<Msg>) {
+/// Modal Overlay: High-friction destructive Reset Vault warning requiring the user to type
+/// `RESET` before erasing all stored SSH keys and clearing the vault passphrase.
+priv fn draw_reset_vault_modal(s: Model, p: Palette, mut v: ui.View<Msg>) {
     let mode = s.theme_choice.mode
-    let card_st = v.style(sheet_card_style(p, s.platform, mode))
+    let ready = s.reset_confirmed()
+    let scrim_st = v.style(modal_scrim_style(mode))
+    let panel_st = v.style(modal_panel_style(p, s.platform, mode))
+    let emblem_st = v.style(ui.Style {
+        bg: .Some(p.danger_soft),
+        border_w: 1.0,
+        border: .Some(p.danger.with_alpha(0.38)),
+        corners: .Circle,
+        overlay: true,
+    })
     let title_st = v.style(ui.Style {
-        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD),
+        font: ui.Font.sized(20.0, ui.FACE_BOLD),
         color: .Some(p.text),
+        text_align: .Some(.Center),
+        overlay: true,
     })
-    let lbl_st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
-        color: .Some(p.muted),
+    let warn_st = v.style(ui.Style {
+        font: ui.Font.sized(13.5, ui.FACE_REGULAR),
+        color: .Some(p.text_secondary),
+        text_align: .Some(.Center),
+        overlay: true,
     })
-    let name_st = v.style(ui.Style {
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
-        color: .Some(p.text),
+    let prompt_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+        color: .Some(p.danger),
+        text_align: .Some(.Center),
+        overlay: true,
     })
-    let scroll_st = v.style(ui.Style { overscroll: scroll_overscroll(s.platform) })
-    let div_st = v.style(row_divider_style(p))
+    let field_base = field_style(p, s.platform, true)
+    let guard_input_st = v.style(ui.Style {
+        border_w: 1.5,
+        border: .Some(if ready { p.danger } else { p.danger.with_alpha(0.35) }),
+        font: ui.Font { size_pt: 14.0, face: ui.FACE_TABULAR_MONO, align: .Center, tabular_digits: true },
+        ..field_base
+    })
+    let cancel_base = secondary_button_style(p, s.platform)
+    let cancel_st = v.style(ui.Style { overlay: true, ..cancel_base })
+    let erase_st = v.style(danger_solid_button_style(p, ready, true))
 
-    v.scroll("appearance_scroll", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: scroll_st }) { mut v =>
-        v.col("mode_card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
-            v.text("app_mode_title", "Appearance", title_st)
-            v.text("app_mode_sub", "Pick Light or Dark mode, then choose one of 3 themes.", lbl_st)
-            v.row("mode_seg", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                let dark_st = v.style(chip_style(p, s.platform, mode is .Dark))
-                let light_st = v.style(chip_style(p, s.platform, mode is .Light))
-                v.button_box("mode_dark", "Dark", .Fill, .Fixed(38.0), dark_st, .SelectThemeMode(.Dark))
-                v.button_box("mode_light", "Light", .Fill, .Fixed(38.0), light_st, .SelectThemeMode(.Light))
-            }
-        }
+    let count = s.key_count()
+    let warning_copy = if count > 0u64 {
+        "Permanently deletes all ${count} SSH keys and clears your passphrase. This cannot be undone."
+    } else {
+        "Permanently deletes all SSH keys and clears your vault passphrase. This cannot be undone."
+    }
 
-        let variants = ThemeVariant.for_mode(mode)
-        let active_variant = s.theme_choice.active()
-        let group_st = v.style(group_card_style(p, s.platform))
+    let wrap_ov_st = v.style(ui.Style { overlay: true, blocks_input: false })
 
-        v.col("variants_group", ui.Box { w: .Fill, h: .Hug, style: group_st }) { mut v =>
-            for i in 0..variants.len() {
-                let variant = variants[i]
-                let vp = palette_for(variant)
-                let selected = variant == active_variant
-                if i > 0u64 {
-                    v.rect("vdiv_${i}", ui.Box { w: .Fill, h: .Fixed(1.0), style: div_st })
+    v.stack("reset_scrim_stack", ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .CancelResetVault)
+        v.rect("reset_backdrop", ui.Box { w: .Fill, h: .Fill, style: scrim_st })
+        v.on_click(.CancelResetVault)
+        v.col(
+            "reset_scrim",
+            ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 24.0), style: wrap_ov_st },
+        ) { mut v =>
+            v.col(
+                "reset_modal",
+                ui.Box { w: .Fill, h: .Hug, max_w: 360.0, align: .Center, gap: 14.0, style: panel_st },
+            ) { mut v =>
+                v.describe_dialog()
+                v.row("reset_emb", ui.Box { w: .Fixed(50.0), h: .Fixed(50.0), align: .Center, justify: .Center, style: emblem_st }) { mut v =>
+                    draw_icon(mut v, "reset_m_ic", s.platform, .Warning, 23.0, p.danger, true)
                 }
-                let row_bg = if selected { p.accent_soft } else { p.surface }
-                let row_st = v.style(ui.Style {
-                    bg: .Some(row_bg),
-                    hover_bg: .Some(ui.Color.over_srgb(row_bg, p.text, 0.04)),
-                    pad: ui.Insets.xy(16.0, 14.0),
-                })
-                let sw_bg = v.style(ui.Style { bg: .Some(vp.bg), border_w: 1.0, border: .Some(p.border), corners: .Circle })
-                let sw_sf = v.style(ui.Style { bg: .Some(vp.surface_elevated), border_w: 1.0, border: .Some(p.border), corners: .Circle })
-                let sw_ac = v.style(ui.Style { bg: .Some(vp.accent), corners: .Circle })
-                let check_st = v.style(status_dot_style(if selected { p.accent } else { p.border }))
-
-                v.row("theme_${variant.label()}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: row_st }) { mut v =>
-                    v.on_click(.SelectThemeVariant(variant))
-                    v.row("swatches", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                        v.rect("s_bg", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_bg })
-                        v.rect("s_sf", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_sf })
-                        v.rect("s_ac", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: sw_ac })
-                    }
-                    v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                        v.text("name", variant.label(), name_st)
-                        v.text("tag", variant.tagline(), lbl_st)
-                    }
-                    v.rect("active_dot", ui.Box { w: .Fixed(10.0), h: .Fixed(10.0), style: check_st })
+                v.text("reset_m_title", "Reset Vault?", title_st)
+                v.text("reset_m_body", warning_copy, warn_st)
+                v.col("reset_guard", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: wrap_ov_st }) { mut v =>
+                    v.text("reset_m_hint", "Type RESET to confirm", prompt_st)
+                    v.field(
+                        "reset_confirm_field",
+                        "RESET",
+                        s.reset_confirm_input,
+                        ui.FieldSpec { w: .Fill, h: .Fixed(46.0), style: guard_input_st },
+                        |move val| { .ResetConfirmChanged(move val) },
+                    )
                 }
-            }
-        }
-
-        v.col("platform_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
-            v.text("plat_lbl", "Design language", lbl_st)
-            v.row("plat_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                let ios_st = v.style(chip_style(p, s.platform, s.platform is .IosLiquidGlass))
-                let m3_st = v.style(chip_style(p, s.platform, s.platform is .AndroidMaterial3))
-                v.button_box("plat_ios", "iOS Liquid Glass", .Fill, .Fixed(36.0), ios_st, .SelectPlatformStyle(.IosLiquidGlass))
-                v.button_box("plat_m3", "Android Material 3", .Fill, .Fixed(36.0), m3_st, .SelectPlatformStyle(.AndroidMaterial3))
+                v.col("reset_m_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: wrap_ov_st }) { mut v =>
+                    v.button_box("reset_m_confirm", "Erase Vault", .Fill, .Fixed(48.0), erase_st, .ConfirmResetVault)
+                    v.button_box("reset_m_cancel", "Cancel", .Fill, .Fixed(46.0), cancel_st, .CancelResetVault)
+                }
             }
         }
     }

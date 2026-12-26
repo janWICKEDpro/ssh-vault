@@ -112,14 +112,25 @@ test "Liquid Glass applies glass optics only to floating chrome while Material 3
     assert m3_group.glass is .Flat
     assert m3_group.corners is .Rounded
 
-    // Floating chrome uses real Liquid Glass optics on iOS and tonal surfaces on Android.
+    // Floating chrome uses real Liquid Glass optics (`overlay` + `frost` + `GlassRim`) on iOS
+    // and flat tonal surfaces on Android (Vulkan disables shadows for non-rect quads).
     let ios_bar = vault.ui.floating_bar_style(p, .IosLiquidGlass, .Dark)
     let m3_bar = vault.ui.floating_bar_style(p, .AndroidMaterial3, .Dark)
     assert ios_bar.glass is .Pill
     assert ios_bar.glass_rim is .Some(_)
+    assert ios_bar.overlay && ios_bar.frost > 0.5
     assert ios_bar.corners is .Capsule
     assert m3_bar.glass is .Flat
     assert m3_bar.glass_rim is .None
+    assert m3_bar.shadow_blur > 0.0
+
+    // Material 3 Expressive segmented key tiles use asymmetric outer/inner CornerRadii.
+    let first = vault.ui.m3_segmented_tile_style(p, 0u64, 3u64)
+    let mid = vault.ui.m3_segmented_tile_style(p, 1u64, 3u64)
+    let last = vault.ui.m3_segmented_tile_style(p, 2u64, 3u64)
+    assert first.radii == .Some(ui.CornerRadii.new(24.0, 24.0, 8.0, 8.0))
+    assert mid.radii == .Some(ui.CornerRadii.new(8.0, 8.0, 8.0, 8.0))
+    assert last.radii == .Some(ui.CornerRadii.new(8.0, 8.0, 24.0, 24.0))
 
     // Scroll overscroll differs per OS.
     assert vault.ui.scroll_overscroll(.IosLiquidGlass) is .None
