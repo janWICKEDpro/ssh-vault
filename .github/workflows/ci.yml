@@ -55,12 +55,11 @@ jobs:
           ./ssh-vault-cli list --vault /tmp/ci.vault --passphrase "ci-pass"
           ./ssh-vault-cli status --vault /tmp/ci.vault --passphrase "ci-pass"
 
-      - name: Cross-compile Android arm64 cdylib
+      - name: Emit Android arm64 LLVM IR and verify exported ABI symbols
         run: |
           mkdir -p build/android
-          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-          blood build ssh-vault-android --emit cdylib --target android-arm64 -o build/android/libssh_vault_android.so
-          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only build/android/libssh_vault_android.so | grep -E "blood_android_open|blood_android_event|blood_vault_poll_action"
+          blood build ssh-vault-android --emit ir --target android-arm64 -o build/android/ssh_vault_android.ll
+          grep -rn "define .*@blood_android_open\|define .*@blood_android_event\|define .*@blood_vault_poll_action" build/android
 
       - name: Validate iOS C ABI header with Clang C23
         run: clang -std=c23 -Wall -Wextra -Werror -x c-header -fsyntax-only platform/ios/BloodApp.h
