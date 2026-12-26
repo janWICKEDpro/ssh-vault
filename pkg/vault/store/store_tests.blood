@@ -44,7 +44,7 @@ test "LocalFile writes durable atomic vault files in TempDir" {
     provide { std.sys.Host, vault.store.Store.LocalFile } {
         let tmp = std.r#test.TempDir.with_prefix("ssh-vault-store")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
-        let file = tmp.join("nested/keys.sshvault")
+        let file = tmp.join("nested/keys.sshvault")?
         let payload = std.bytes.of_str("SSHV-real-disk-test")
         vault.store.Store.write_envelope(file, payload.clone())?
         assert vault.store.Store.exists(file)?
