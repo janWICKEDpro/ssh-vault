@@ -144,8 +144,8 @@ priv fn send_android(
     b: i32,
     t_ns: u64,
     text: [u8],
-) -> u32 {
-    blood_android_event(handle, kind, 0u32, a, b, t_ns, false, text)
+) -> u32 needs { vault.Crypto, std.sys.Random, std.sys.Clock, ui.WindowHost } {
+    dispatch_android_event(handle, kind, 0u32, a, b, t_ns, false, text)
 }
 
 priv fn send_android_str(
@@ -155,12 +155,16 @@ priv fn send_android_str(
     b: i32,
     t_ns: u64,
     text: str,
-) -> u32 {
+) -> u32 needs { vault.Crypto, std.sys.Random, std.sys.Clock, ui.WindowHost } {
     let bytes = std.bytes.of_str(text)
     send_android(handle, kind, a, b, t_ns, bytes.view_of())
 }
 
-priv fn tap_android_field(handle: u64, id: ui.Id, t_ns: u64) -> u32 {
+priv fn tap_android_field(
+    handle: u64,
+    id: ui.Id,
+    t_ns: u64,
+) -> u32 needs { vault.Crypto, std.sys.Random, std.sys.Clock, ui.WindowHost } {
     let rect = ui.Rect.zero()
     let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0u32 }
     rect = s.surface.inner.window.rect_of(id) ?? ui.Rect.zero()
@@ -194,123 +198,127 @@ priv fn read_android_pass_and_unlock(handle: u64) -> (str, bool) {
 }
 
 test "Android full-string EV_COMMIT, EV_PREEDIT, and direct EV_TEXT/Backspace edit cleanly without duplication" {
-    let empty: [u8; 0] = []
-    let h = open_session(empty, vault.KdfConfig.test_fast())
-    assert h != 0u64
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
 
-    let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
-    let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
 
-    let pass_id = ui.key("root_stack")
-        .child("locked_scroll")
-        .child("lock_card")
-        .child("lock_body")
-        .child("pass_field")
-    let req = tap_android_field(h, pass_id, 20_000_000u64)
-    assert (req & ui.android.REQ_WANTS_KEYBOARD) != 0u32
+        let pass_id = ui.key("root_stack")
+            .child("locked_scroll")
+            .child("lock_card")
+            .child("lock_body")
+            .child("pass_field")
+        let req = tap_android_field(h, pass_id, 20_000_000u64)
+        assert (req & ui.android.REQ_WANTS_KEYBOARD) != 0u32
 
-    // Full-string EV_COMMIT typing and backspacing all the way to empty.
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 30_000_000u64, "x")
-    assert read_android_pass_and_unlock(h).0 == "x"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 40_000_000u64, "xx")
-    assert read_android_pass_and_unlock(h).0 == "xx"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 50_000_000u64, "xyz")
-    assert read_android_pass_and_unlock(h).0 == "xyz"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 60_000_000u64, "xy")
-    assert read_android_pass_and_unlock(h).0 == "xy"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 70_000_000u64, "x")
-    assert read_android_pass_and_unlock(h).0 == "x"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 80_000_000u64, "")
-    assert read_android_pass_and_unlock(h).0 == ""
+        // Full-string EV_COMMIT typing and backspacing all the way to empty.
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 30_000_000u64, "x")
+        assert read_android_pass_and_unlock(h).0 == "x"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 40_000_000u64, "xx")
+        assert read_android_pass_and_unlock(h).0 == "xx"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 50_000_000u64, "xyz")
+        assert read_android_pass_and_unlock(h).0 == "xyz"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 60_000_000u64, "xy")
+        assert read_android_pass_and_unlock(h).0 == "xy"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 70_000_000u64, "x")
+        assert read_android_pass_and_unlock(h).0 == "x"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 80_000_000u64, "")
+        assert read_android_pass_and_unlock(h).0 == ""
 
-    // Full-string EV_PREEDIT -> EV_COMMIT never duplicates prefix.
-    let _ = send_android_str(h, ui.engine.EV_PREEDIT, 0i32, 0i32, 90_000_000u64, "hi に")
-    assert read_android_pass_and_unlock(h).0 == "hi に"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 100_000_000u64, "hi 日")
-    assert read_android_pass_and_unlock(h).0 == "hi 日"
-    let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 110_000_000u64, "")
-    assert read_android_pass_and_unlock(h).0 == ""
+        // Full-string EV_PREEDIT -> EV_COMMIT never duplicates prefix.
+        let _ = send_android_str(h, ui.engine.EV_PREEDIT, 0i32, 0i32, 90_000_000u64, "hi に")
+        assert read_android_pass_and_unlock(h).0 == "hi に"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 100_000_000u64, "hi 日")
+        assert read_android_pass_and_unlock(h).0 == "hi 日"
+        let _ = send_android_str(h, ui.engine.EV_COMMIT, 0i32, 0i32, 110_000_000u64, "")
+        assert read_android_pass_and_unlock(h).0 == ""
 
-    // Direct NativeActivity EV_TEXT + EV_KEY Backspace also work cleanly.
-    let _ = send_android(h, ui.engine.EV_TEXT, 0i32, 97i32, 120_000_000u64, empty)
-    let _ = send_android(h, ui.engine.EV_TEXT, 0i32, 98i32, 130_000_000u64, empty)
-    assert read_android_pass_and_unlock(h).0 == "ab"
-    let _ = send_android(h, ui.engine.EV_KEY, ui.engine.HOST_KEY_BACKSPACE, 0i32, 140_000_000u64, empty)
-    assert read_android_pass_and_unlock(h).0 == "a"
-    let _ = send_android(h, ui.engine.EV_KEY, ui.engine.HOST_KEY_BACKSPACE, 0i32, 150_000_000u64, empty)
-    assert read_android_pass_and_unlock(h).0 == ""
+        // Direct NativeActivity EV_TEXT + EV_KEY Backspace also work cleanly.
+        let _ = send_android(h, ui.engine.EV_TEXT, 0i32, 97i32, 120_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TEXT, 0i32, 98i32, 130_000_000u64, empty)
+        assert read_android_pass_and_unlock(h).0 == "ab"
+        let _ = send_android(h, ui.engine.EV_KEY, ui.engine.HOST_KEY_BACKSPACE, 0i32, 140_000_000u64, empty)
+        assert read_android_pass_and_unlock(h).0 == "a"
+        let _ = send_android(h, ui.engine.EV_KEY, ui.engine.HOST_KEY_BACKSPACE, 0i32, 150_000_000u64, empty)
+        assert read_android_pass_and_unlock(h).0 == ""
 
-    assert blood_android_close(h)
+        assert close_session(h)
+    }
 }
 
 test "Android BloodEditor bridge exports Password editor, applies EV_EDIT without duplication, rejects stale rev, and unlocks on EV_SUBMIT" {
-    let empty: [u8; 0] = []
-    let h = open_session(empty, vault.KdfConfig.test_fast())
-    assert h != 0u64
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
 
-    let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
-    let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
 
-    let pass_id = ui.key("root_stack")
-        .child("locked_scroll")
-        .child("lock_card")
-        .child("lock_body")
-        .child("pass_field")
-    let _ = tap_android_field(h, pass_id, 20_000_000u64)
-    let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 25_000_000u64, empty)
+        let pass_id = ui.key("root_stack")
+            .child("locked_scroll")
+            .child("lock_card")
+            .child("lock_body")
+            .child("pass_field")
+        let _ = tap_android_field(h, pass_id, 20_000_000u64)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 25_000_000u64, empty)
 
-    // Query native BloodEditor state and verify Password keyboard (2) and field identity.
-    let zero_buf: [u8; 0] = []
-    let need = blood_android_editor(h, mut zero_buf)
-    assert need >= 96u64
-    let ed_buf: Vec<u8> = Vec.filled(need, 0u8)
-    let ed_slice = ed_buf.items.slice_mut(0u64, need)
-    assert blood_android_editor(h, mut ed_slice) == need
-    let field_bits = std.bytes.load_u64_le(ed_buf.view_of(), 0u64)
-    let rev = std.bytes.load_u64_le(ed_buf.view_of(), 8u64)
-    let keyboard = std.bytes.load_u32_le(ed_buf.view_of(), 72u64)
-    assert field_bits == pass_id.bits
-    assert rev >= 1u64
-    assert keyboard == 2u32
+        // Query native BloodEditor state and verify Password keyboard (2) and field identity.
+        let zero_buf: [u8; 0] = []
+        let need = write_android_editor(h, mut zero_buf)
+        assert need >= 96u64
+        let ed_buf: Vec<u8> = Vec.filled(need, 0u8)
+        let ed_slice = ed_buf.items.slice_mut(0u64, need)
+        assert write_android_editor(h, mut ed_slice) == need
+        let field_bits = std.bytes.load_u64_le(ed_buf.view_of(), 0u64)
+        let rev = std.bytes.load_u64_le(ed_buf.view_of(), 8u64)
+        let keyboard = std.bytes.load_u32_le(ed_buf.view_of(), 72u64)
+        assert field_bits == pass_id.bits
+        assert rev >= 1u64
+        assert keyboard == 2u32
 
-    // Type, repeat, and backspace to empty via BloodEditor EV_EDIT packets.
-    let p1 = build_edit_payload(field_bits, rev, "s")
-    let _ = send_android(h, ui.android.EV_EDIT, 1i32, 1i32, 30_000_000u64, p1.view_of())
-    assert read_android_pass_and_unlock(h).0 == "s"
+        // Type, repeat, and backspace to empty via BloodEditor EV_EDIT packets.
+        let p1 = build_edit_payload(field_bits, rev, "s")
+        let _ = send_android(h, ui.android.EV_EDIT, 1i32, 1i32, 30_000_000u64, p1.view_of())
+        assert read_android_pass_and_unlock(h).0 == "s"
 
-    let p2 = build_edit_payload(field_bits, rev, "ss")
-    let _ = send_android(h, ui.android.EV_EDIT, 2i32, 2i32, 40_000_000u64, p2.view_of())
-    assert read_android_pass_and_unlock(h).0 == "ss"
+        let p2 = build_edit_payload(field_bits, rev, "ss")
+        let _ = send_android(h, ui.android.EV_EDIT, 2i32, 2i32, 40_000_000u64, p2.view_of())
+        assert read_android_pass_and_unlock(h).0 == "ss"
 
-    let p3 = build_edit_payload(field_bits, rev, "s")
-    let _ = send_android(h, ui.android.EV_EDIT, 1i32, 1i32, 50_000_000u64, p3.view_of())
-    assert read_android_pass_and_unlock(h).0 == "s"
+        let p3 = build_edit_payload(field_bits, rev, "s")
+        let _ = send_android(h, ui.android.EV_EDIT, 1i32, 1i32, 50_000_000u64, p3.view_of())
+        assert read_android_pass_and_unlock(h).0 == "s"
 
-    let p4 = build_edit_payload(field_bits, rev, "")
-    let _ = send_android(h, ui.android.EV_EDIT, 0i32, 0i32, 60_000_000u64, p4.view_of())
-    assert read_android_pass_and_unlock(h).0 == ""
+        let p4 = build_edit_payload(field_bits, rev, "")
+        let _ = send_android(h, ui.android.EV_EDIT, 0i32, 0i32, 60_000_000u64, p4.view_of())
+        assert read_android_pass_and_unlock(h).0 == ""
 
-    let p5 = build_edit_payload(field_bits, rev, "android-vault-pass")
-    let _ = send_android(h, ui.android.EV_EDIT, 18i32, 18i32, 70_000_000u64, p5.view_of())
-    assert read_android_pass_and_unlock(h).0 == "android-vault-pass"
+        let p5 = build_edit_payload(field_bits, rev, "android-vault-pass")
+        let _ = send_android(h, ui.android.EV_EDIT, 18i32, 18i32, 70_000_000u64, p5.view_of())
+        assert read_android_pass_and_unlock(h).0 == "android-vault-pass"
 
-    // Stale revision echo must be ignored without corrupting live input.
-    let stale = build_edit_payload(field_bits, rev - 1u64, "stale-text")
-    let _ = send_android(h, ui.android.EV_EDIT, 10i32, 10i32, 75_000_000u64, stale.view_of())
-    assert read_android_pass_and_unlock(h).0 == "android-vault-pass"
+        // Stale revision echo must be ignored without corrupting live input.
+        let stale = build_edit_payload(field_bits, rev - 1u64, "stale-text")
+        let _ = send_android(h, ui.android.EV_EDIT, 10i32, 10i32, 75_000_000u64, stale.view_of())
+        assert read_android_pass_and_unlock(h).0 == "android-vault-pass"
 
-    // Overlay frame tick succeeds cleanly with active native editor.
-    let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 80_000_000u64, empty)
+        // Overlay frame tick succeeds cleanly with active native editor.
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 80_000_000u64, empty)
 
-    // EV_SUBMIT submits the passphrase and unlocks the vault; next tick drops keyboard focus.
-    let sub = build_edit_payload(field_bits, rev, "")
-    let _ = send_android(h, ui.android.EV_SUBMIT, 0i32, 0i32, 90_000_000u64, sub.view_of())
-    let post_flags = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 100_000_000u64, empty)
-    let unlocked = read_android_pass_and_unlock(h)
-    assert unlocked.1
-    assert unlocked.0 == ""
-    assert (post_flags & ui.android.REQ_WANTS_KEYBOARD) == 0u32
-    assert blood_android_editor(h, mut zero_buf) == 0u64
+        // EV_SUBMIT submits the passphrase and unlocks the vault; next tick drops keyboard focus.
+        let sub = build_edit_payload(field_bits, rev, "")
+        let _ = send_android(h, ui.android.EV_SUBMIT, 0i32, 0i32, 90_000_000u64, sub.view_of())
+        let post_flags = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 100_000_000u64, empty)
+        let unlocked = read_android_pass_and_unlock(h)
+        assert unlocked.1
+        assert unlocked.0 == ""
+        assert (post_flags & ui.android.REQ_WANTS_KEYBOARD) == 0u32
+        assert write_android_editor(h, mut zero_buf) == 0u64
 
-    assert blood_android_close(h)
+        assert close_session(h)
+    }
 }
