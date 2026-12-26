@@ -41,8 +41,8 @@ jobs:
       - name: Lint workspace (with Blood lexicon enabled)
         run: blood lint
 
-      - name: Run all tests (BIR VM)
-        run: blood test --engine vm
+      - name: Run all tests (auto VM and native)
+        run: blood test
 
       - name: Run all tests (native)
         run: blood test --engine native
