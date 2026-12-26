@@ -2,9 +2,11 @@
 
 ssh-vault is a cross-platform mobile SSH key manager written in Blood, targeting iOS and Android.
 
-It lets you generate SSH keys directly on your phone, label each key with a role when you create it, browse your keys and their roles, and copy or share a public key through the native share sheet. Private keys stay encrypted in a local vault on the device.
+It lets you generate SSH keys directly on your phone, give each key a name and role, browse your keys in a clean list, share or copy any public key through the native share sheet, and delete keys you no longer need. Private keys stay encrypted in a local vault on the device.
 
-Right now everything is stored locally on the device. The sync layer is already separated out so we can plug in our own remote vault backend and session sync later without rewriting the app or storage format.
+The interface follows Apple Liquid Glass on iOS and Material 3 on Android, with Light and Dark modes and 3 themes per mode (Obsidian, Midnight, Carbon for dark; Porcelain, Mist, Sand for light).
+
+Right now everything is stored locally on the device. The sync layer is separated out so we can plug in our own remote vault backend and session sync later without rewriting the app or storage format.
 
 ## Layout
 
@@ -12,11 +14,12 @@ Right now everything is stored locally on the device. The sync layer is already 
 - `pkg/vault/store`: Local atomic file storage and an in-memory store for tests.
 - `pkg/vault/sync`: Session-based sync protocol and a local-only transport layer for now.
 - `pkg/vault/platform`: Mobile platform interfaces for clipboard, native share sheet, and keychain storage.
-- `pkg/vault/ui`: Shared mobile UI built on Blood's GPU UI toolkit.
+- `pkg/vault/ui`: Shared mobile UI with Liquid Glass and Material 3 styling and 6 themes.
 - `apps/ssh-vault-ios`: iOS static library entry point for UIKit and Metal.
 - `apps/ssh-vault-android`: Android shared library entry point for BloodView and Vulkan.
 - `apps/ssh-vault-cli`: Command-line tool for creating and inspecting local vaults on desktop.
-- `platform/ios` and `platform/android`: Thin native shells that host the Blood view and handle the OS share sheet, clipboard, and secure storage.
+- `platform/ios` and `platform/android`: Native UIKit/Metal and Android Gradle/JNI shells that host the Blood view and handle the OS share sheet, clipboard, biometrics, and local storage.
+- `scripts/build-ios.sh` and `scripts/build-android.sh`: Helper scripts to build the mobile binaries and prepare the native host projects.
 
 ## Security note
 
@@ -31,6 +34,13 @@ blood pkg lock
 blood check
 blood lint
 blood test
+```
+
+To prepare the mobile host projects:
+
+```sh
+BLOOD_DIR=/path/to/blood ./scripts/build-ios.sh
+BLOOD_DIR=/path/to/blood ./scripts/build-android.sh
 ```
 
 To run the local CLI against a test vault:

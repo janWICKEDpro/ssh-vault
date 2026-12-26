@@ -10,11 +10,14 @@ build/
 
 # Native mobile build artifacts
 platform/ios/build/
+platform/ios/VendorBloodUI/
 platform/ios/*.xcodeproj/
 platform/ios/DerivedData/
 platform/android/.gradle/
 platform/android/build/
 platform/android/app/build/
+platform/android/app/src/main/jniLibs/
+platform/android/app/src/main/java/org/bloodlang/
 platform/android/local.properties
 
 # Editor and OS files
