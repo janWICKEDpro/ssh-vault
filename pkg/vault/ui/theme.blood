@@ -1,17 +1,18 @@
-/// Platform design language and multi-theme palette system (`namespace vault.ui`).
+/// Platform design language and 6-theme complementary color system (`namespace vault.ui`).
 ///
-/// Supports two native design systems:
-/// - `IosLiquidGlass`: Apple Liquid Glass optics (`ui.Glass.Pill` / `.Surface`, `ui.GlassRim`,
-///   concentric squircle & capsule shapes) over calm Tailscale/Rex-style content lists.
-/// - `AndroidMaterial3`: Material 3 tonal surface hierarchy, stadium buttons, Extended FAB,
-///   and stretch overscroll.
+/// Supports two native mobile design systems:
+/// - `IosLiquidGlass`: Apple Liquid Glass optics (`overlay` + `frost` + `ui.Glass.Pill`/`.Surface`
+///   + `ui.GlassRim`, concentric squircle & capsule geometry) over calm solid content cards.
+/// - `AndroidMaterial3`: Material 3 Expressive 4-step chromatic tonal elevation, segmented cards,
+///   vibrant solid Extended FAB, shape-morphing chips, and stretch overscroll.
 ///
-/// Offers Light and Dark modes, each with 3 curated themes (6 total):
-/// - Dark: `Obsidian`, `Midnight`, `Carbon`
-/// - Light: `Porcelain`, `Mist`, `Sand`
+/// Offers Dark and Light modes, each with 3 high-contrast complementary themes (6 total), where
+/// every theme pairs a bold primary accent with an OKLCH complementary secondary (138-179 deg):
+/// - Dark:  `Obsidian` (Magenta / Mint), `Midnight` (Cobalt / Gold), `Carbon` (Emerald / Orchid)
+/// - Light: `Porcelain` (Cobalt / Flame), `Mist` (Berry / Teal), `Sand` (Emerald / Plum)
 namespace vault.ui
 
-/// Native visual language selected by the iOS or Android host (and previewable in tests).
+/// Native visual language selected by the iOS or Android host.
 @derive(Copy, Eq, Hash, Show, std.Json)
 pub enum PlatformStyle {
     IosLiquidGlass,
@@ -90,15 +91,15 @@ pub fn ThemeVariant.label(variant: ThemeVariant) -> str {
     }
 }
 
-/// Brief human description displayed under the theme name in the Appearance sheet.
+/// Concise two-tone color signature shown in the Appearance picker.
 pub fn ThemeVariant.tagline(variant: ThemeVariant) -> str {
     match variant {
-        .Obsidian => "Deep slate with cobalt accent",
-        .Midnight => "Indigo night with ice-blue glow",
-        .Carbon => "Warm graphite with emerald accent",
-        .Porcelain => "Clean alabaster with crisp cobalt",
-        .Mist => "Cool frosted silver with ocean accent",
-        .Sand => "Warm linen paper with forest teal",
+        .Obsidian => "Magenta / Mint",
+        .Midnight => "Cobalt / Gold",
+        .Carbon => "Emerald / Orchid",
+        .Porcelain => "Cobalt / Flame",
+        .Mist => "Berry / Teal",
+        .Sand => "Emerald / Plum",
     }
 }
 
@@ -154,27 +155,63 @@ pub struct SafeInsets {
     pub right: f32 = 0.0,
 }
 
+/// Packed `0xRRGGBB` sRGB tokens for one [[ThemeVariant]], shared between runtime palettes
+/// and automated WCAG 2.1 AA/AAA contrast verification tests.
+@derive(Copy, Eq)
+pub struct PaletteHex {
+    pub bg: u32,
+    pub surface: u32,
+    pub surface_elevated: u32,
+    pub surface_pill: u32,
+    pub border_rgb: u32,
+    pub glass_tint_rgb: u32,
+    pub glass_rim_rgb: u32,
+    pub text: u32,
+    pub text_secondary: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub accent_fg: u32,
+    pub secondary: u32,
+    pub secondary_fg: u32,
+    pub danger: u32,
+    pub danger_fg: u32,
+    pub ok: u32,
+    pub warn: u32,
+    pub role_personal: u32,
+    pub role_work: u32,
+    pub role_deploy: u32,
+    pub role_server: u32,
+}
+
 /// Complete semantic color palette for one [[ThemeVariant]].
 @derive(Copy, Eq)
 pub struct Palette {
     pub bg: ui.Color,
     pub surface: ui.Color,
     pub surface_elevated: ui.Color,
-    pub surface_container: ui.Color,
+    pub surface_pill: ui.Color,
+    pub border: ui.Color,
+    pub divider: ui.Color,
     pub glass_tint: ui.Color,
     pub glass_rim: ui.Color,
     pub text: ui.Color,
+    pub text_secondary: ui.Color,
     pub muted: ui.Color,
-    pub border: ui.Color,
-    pub divider: ui.Color,
     pub accent: ui.Color,
     pub accent_fg: ui.Color,
-    pub accent_container: ui.Color,
-    pub accent_container_fg: ui.Color,
+    pub accent_soft: ui.Color,
+    pub secondary: ui.Color,
+    pub secondary_fg: ui.Color,
+    pub secondary_soft: ui.Color,
+    pub danger: ui.Color,
+    pub danger_fg: ui.Color,
+    pub danger_soft: ui.Color,
     pub ok: ui.Color,
     pub warn: ui.Color,
-    pub danger: ui.Color,
-    pub danger_bg: ui.Color,
+    pub role_personal: ui.Color,
+    pub role_work: ui.Color,
+    pub role_deploy: ui.Color,
+    pub role_server: ui.Color,
 }
 
 priv fn rgb(hex: u32) -> ui.Color {
@@ -185,133 +222,218 @@ priv fn rgba(hex: u32, alpha: f32) -> ui.Color {
     ui.Color.from_rgb(hex, alpha)
 }
 
-/// Resolves the semantic [[Palette]] for `variant`.
-pub fn palette_for(variant: ThemeVariant) -> Palette {
+/// Returns the authoritative packed `0xRRGGBB` sRGB tokens for `variant`.
+pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
     match variant {
-        .Obsidian => Palette {
-            bg: rgb(0x0B0D11u32),
-            surface: rgb(0x141820u32),
-            surface_elevated: rgb(0x1B202Bu32),
-            surface_container: rgb(0x171C26u32),
-            glass_tint: rgba(0x1A202Cu32, 0.78),
-            glass_rim: rgba(0xFFFFFFu32, 0.20),
-            text: rgb(0xF3F5F8u32),
-            muted: rgb(0x94A0B4u32),
-            border: rgba(0xFFFFFFu32, 0.09),
-            divider: rgba(0xFFFFFFu32, 0.07),
-            accent: rgb(0x3B82F6u32),
-            accent_fg: rgb(0xFFFFFFu32),
-            accent_container: rgb(0x1B3158u32),
-            accent_container_fg: rgb(0xCFE2FFu32),
-            ok: rgb(0x34D399u32),
-            warn: rgb(0xFBBF24u32),
-            danger: rgb(0xF87171u32),
-            danger_bg: rgba(0xEF4444u32, 0.16),
+        // Dark 1: Obsidian — Deep Velvet Plum × Electric Magenta & Cyber Mint (178.6 deg)
+        .Obsidian => PaletteHex {
+            bg: 0x0C0813u32,
+            surface: 0x161022u32,
+            surface_elevated: 0x201831u32,
+            surface_pill: 0x2B2040u32,
+            border_rgb: 0xDFBFFFu32,
+            glass_tint_rgb: 0x181128u32,
+            glass_rim_rgb: 0xF2B8FFu32,
+            text: 0xF8F3FCu32,
+            text_secondary: 0xCBBADFu32,
+            muted: 0xA38FBEu32,
+            accent: 0xFF59B6u32,
+            accent_fg: 0x210214u32,
+            secondary: 0x26E8BAu32,
+            secondary_fg: 0x041F18u32,
+            danger: 0xFF6961u32,
+            danger_fg: 0x240307u32,
+            ok: 0x34EB9Bu32,
+            warn: 0xFFBE47u32,
+            role_personal: 0xFF70C0u32,
+            role_work: 0x26E8BAu32,
+            role_deploy: 0xFFBE47u32,
+            role_server: 0x8AA8FFu32,
         },
-        .Midnight => Palette {
-            bg: rgb(0x080D1Au32),
-            surface: rgb(0x10182Cu32),
-            surface_elevated: rgb(0x17223Cu32),
-            surface_container: rgb(0x131D34u32),
-            glass_tint: rgba(0x14223Eu32, 0.76),
-            glass_rim: rgba(0xBAE6FDu32, 0.24),
-            text: rgb(0xEEF6FFu32),
-            muted: rgb(0x8CA4C8u32),
-            border: rgba(0x93C5FDu32, 0.14),
-            divider: rgba(0x93C5FDu32, 0.09),
-            accent: rgb(0x38BDF8u32),
-            accent_fg: rgb(0x061A28u32),
-            accent_container: rgb(0x0E3752u32),
-            accent_container_fg: rgb(0xBAE6FDu32),
-            ok: rgb(0x2DD4BFu32),
-            warn: rgb(0xFCD34Du32),
-            danger: rgb(0xFB7185u32),
-            danger_bg: rgba(0xF43F5Eu32, 0.16),
+        // Dark 2: Midnight — Abyssal Indigo × Hyper Cobalt & Solar Gold (170.3 deg)
+        .Midnight => PaletteHex {
+            bg: 0x070B18u32,
+            surface: 0x10182Eu32,
+            surface_elevated: 0x192442u32,
+            surface_pill: 0x233259u32,
+            border_rgb: 0x99BAFFu32,
+            glass_tint_rgb: 0x111D3Au32,
+            glass_rim_rgb: 0xAACBFFu32,
+            text: 0xF1F6FFu32,
+            text_secondary: 0xBBCBEEu32,
+            muted: 0x90A6D4u32,
+            accent: 0x7D9CFFu32,
+            accent_fg: 0x050E29u32,
+            secondary: 0xFFBC38u32,
+            secondary_fg: 0x241500u32,
+            danger: 0xFF707Eu32,
+            danger_fg: 0x240307u32,
+            ok: 0x2CE8AAu32,
+            warn: 0xFFBC38u32,
+            role_personal: 0x7D9CFFu32,
+            role_work: 0xFFBC38u32,
+            role_deploy: 0x3AE3EDu32,
+            role_server: 0xD48FFFu32,
         },
-        .Carbon => Palette {
-            bg: rgb(0x101110u32),
-            surface: rgb(0x191B19u32),
-            surface_elevated: rgb(0x222522u32),
-            surface_container: rgb(0x1D201Du32),
-            glass_tint: rgba(0x202420u32, 0.78),
-            glass_rim: rgba(0xD1FAE5u32, 0.18),
-            text: rgb(0xF3F4F2u32),
-            muted: rgb(0x9BA39Bu32),
-            border: rgba(0xFFFFFFu32, 0.09),
-            divider: rgba(0xFFFFFFu32, 0.07),
-            accent: rgb(0x10B981u32),
-            accent_fg: rgb(0x052017u32),
-            accent_container: rgb(0x10382Bu32),
-            accent_container_fg: rgb(0xA7F3D0u32),
-            ok: rgb(0x34D399u32),
-            warn: rgb(0xF59E0Bu32),
-            danger: rgb(0xF87171u32),
-            danger_bg: rgba(0xEF4444u32, 0.16),
+        // Dark 3: Carbon — Volcanic Basalt × Acid Emerald & Electric Orchid (155.8 deg)
+        .Carbon => PaletteHex {
+            bg: 0x0A0F0Du32,
+            surface: 0x131C18u32,
+            surface_elevated: 0x1C2923u32,
+            surface_pill: 0x273730u32,
+            border_rgb: 0x9CE8C8u32,
+            glass_tint_rgb: 0x15221Cu32,
+            glass_rim_rgb: 0xA3F5D2u32,
+            text: 0xF1FAF6u32,
+            text_secondary: 0xB8D1C6u32,
+            muted: 0x8EAD9Fu32,
+            accent: 0x1EEB9Fu32,
+            accent_fg: 0x021F14u32,
+            secondary: 0xDE85FFu32,
+            secondary_fg: 0x21032Eu32,
+            danger: 0xFF737Au32,
+            danger_fg: 0x240307u32,
+            ok: 0x42F28Fu32,
+            warn: 0xFFB247u32,
+            role_personal: 0x1EEB9Fu32,
+            role_work: 0xDE85FFu32,
+            role_deploy: 0xFFB247u32,
+            role_server: 0x56D4FFu32,
         },
-        .Porcelain => Palette {
-            bg: rgb(0xF4F6F9u32),
-            surface: rgb(0xFFFFFFu32),
-            surface_elevated: rgb(0xFFFFFFu32),
-            surface_container: rgb(0xEBEEF4u32),
-            glass_tint: rgba(0xFFFFFFu32, 0.76),
-            glass_rim: rgba(0xFFFFFFu32, 0.85),
-            text: rgb(0x111827u32),
-            muted: rgb(0x5B6577u32),
-            border: rgba(0x0F172Au32, 0.09),
-            divider: rgba(0x0F172Au32, 0.07),
-            accent: rgb(0x2563EBu32),
-            accent_fg: rgb(0xFFFFFFu32),
-            accent_container: rgb(0xDBEAFEu32),
-            accent_container_fg: rgb(0x1D4ED8u32),
-            ok: rgb(0x059669u32),
-            warn: rgb(0xD97706u32),
-            danger: rgb(0xDC2626u32),
-            danger_bg: rgba(0xDC2626u32, 0.10),
+        // Light 1: Porcelain — Gallery Alabaster × Royal Cobalt & Solar Flame (138.6 deg)
+        .Porcelain => PaletteHex {
+            bg: 0xECEFF8u32,
+            surface: 0xF8FAFFu32,
+            surface_elevated: 0xFFFFFFu32,
+            surface_pill: 0xDCE4F6u32,
+            border_rgb: 0x192E66u32,
+            glass_tint_rgb: 0xFAFCFFu32,
+            glass_rim_rgb: 0xFFFFFFu32,
+            text: 0x0D1426u32,
+            text_secondary: 0x394666u32,
+            muted: 0x526082u32,
+            accent: 0x1F47E5u32,
+            accent_fg: 0xFFFFFFu32,
+            secondary: 0xB34700u32,
+            secondary_fg: 0xFFFFFFu32,
+            danger: 0xC41442u32,
+            danger_fg: 0xFFFFFFu32,
+            ok: 0x05734Cu32,
+            warn: 0xB34700u32,
+            role_personal: 0x1F47E5u32,
+            role_work: 0xB34700u32,
+            role_deploy: 0x04735Fu32,
+            role_server: 0x7322D4u32,
         },
-        .Mist => Palette {
-            bg: rgb(0xEDF3F9u32),
-            surface: rgb(0xFAFDFEu32),
-            surface_elevated: rgb(0xFFFFFFu32),
-            surface_container: rgb(0xE1ECF6u32),
-            glass_tint: rgba(0xF8FBFFu32, 0.74),
-            glass_rim: rgba(0xFFFFFFu32, 0.90),
-            text: rgb(0x0F1C2Eu32),
-            muted: rgb(0x50647Eu32),
-            border: rgba(0x0C4A6Eu32, 0.11),
-            divider: rgba(0x0C4A6Eu32, 0.08),
-            accent: rgb(0x0284C7u32),
-            accent_fg: rgb(0xFFFFFFu32),
-            accent_container: rgb(0xE0F2FEu32),
-            accent_container_fg: rgb(0x0369A1u32),
-            ok: rgb(0x0D9488u32),
-            warn: rgb(0xD97706u32),
-            danger: rgb(0xE11D48u32),
-            danger_bg: rgba(0xE11D48u32, 0.10),
+        // Light 2: Mist — Lavender Quartz × Berry Magenta & Lagoon Teal (151.3 deg)
+        .Mist => PaletteHex {
+            bg: 0xF1ECF8u32,
+            surface: 0xFAF8FEu32,
+            surface_elevated: 0xFFFFFFu32,
+            surface_pill: 0xE4D9F4u32,
+            border_rgb: 0x3D1C66u32,
+            glass_tint_rgb: 0xFCF9FFu32,
+            glass_rim_rgb: 0xFFFFFFu32,
+            text: 0x1A0F2Bu32,
+            text_secondary: 0x4A3966u32,
+            muted: 0x624F80u32,
+            accent: 0xB8106Eu32,
+            accent_fg: 0xFFFFFFu32,
+            secondary: 0x007078u32,
+            secondary_fg: 0xFFFFFFu32,
+            danger: 0xC22014u32,
+            danger_fg: 0xFFFFFFu32,
+            ok: 0x077549u32,
+            warn: 0x9E4B00u32,
+            role_personal: 0xB8106Eu32,
+            role_work: 0x007078u32,
+            role_deploy: 0x9E4B00u32,
+            role_server: 0x4736D6u32,
         },
-        .Sand => Palette {
-            bg: rgb(0xF6F2EAu32),
-            surface: rgb(0xFFFDF8u32),
-            surface_elevated: rgb(0xFFFFFFu32),
-            surface_container: rgb(0xECE5D8u32),
-            glass_tint: rgba(0xFFFBF3u32, 0.78),
-            glass_rim: rgba(0xFFFFFFu32, 0.86),
-            text: rgb(0x1F1B16u32),
-            muted: rgb(0x6C6256u32),
-            border: rgba(0x3F3324u32, 0.11),
-            divider: rgba(0x3F3324u32, 0.08),
-            accent: rgb(0x0D9488u32),
-            accent_fg: rgb(0xFFFFFFu32),
-            accent_container: rgb(0xCCFBF1u32),
-            accent_container_fg: rgb(0x0F766Eu32),
-            ok: rgb(0x15803Du32),
-            warn: rgb(0xB45309u32),
-            danger: rgb(0xC2410Cu32),
-            danger_bg: rgba(0xC2410Cu32, 0.11),
+        // Light 3: Sand — Sunlit Linen × Botanical Emerald & Royal Plum (144.8 deg)
+        .Sand => PaletteHex {
+            bg: 0xF3ECE1u32,
+            surface: 0xFBF8F3u32,
+            surface_elevated: 0xFFFFFFu32,
+            surface_pill: 0xE6DBC9u32,
+            border_rgb: 0x4A371Eu32,
+            glass_tint_rgb: 0xFFFDF8u32,
+            glass_rim_rgb: 0xFFFFFFu32,
+            text: 0x1D160Eu32,
+            text_secondary: 0x504232u32,
+            muted: 0x665541u32,
+            accent: 0x00734Eu32,
+            accent_fg: 0xFFFFFFu32,
+            secondary: 0x831CC2u32,
+            secondary_fg: 0xFFFFFFu32,
+            danger: 0xBD1A2Eu32,
+            danger_fg: 0xFFFFFFu32,
+            ok: 0x0F7333u32,
+            warn: 0xA84206u32,
+            role_personal: 0x00734Eu32,
+            role_work: 0x831CC2u32,
+            role_deploy: 0xA84206u32,
+            role_server: 0x1855B8u32,
         },
     }
 }
 
-/// Maps an SSH key [[vault.Role]] to a semantic badge tone.
+/// Resolves the semantic [[Palette]] for `variant`.
+pub fn palette_for(variant: ThemeVariant) -> Palette {
+    let h = palette_hex(variant)
+    let is_dark = variant.mode() is .Dark
+    let border_a: f32 = if is_dark { 0.16 } else { 0.14 }
+    let divider_a: f32 = if is_dark { 0.09 } else { 0.09 }
+    // Translucent substrate tuned for Metal `frost` refraction while preserving AAA legibility.
+    let glass_a: f32 = if is_dark { 0.60 } else { 0.74 }
+    let rim_a: f32 = if is_dark { 0.28 } else { 0.92 }
+    let soft_a: f32 = if is_dark { 0.15 } else { 0.11 }
+    let danger_a: f32 = if is_dark { 0.15 } else { 0.11 }
+
+    Palette {
+        bg: rgb(h.bg),
+        surface: rgb(h.surface),
+        surface_elevated: rgb(h.surface_elevated),
+        surface_pill: rgb(h.surface_pill),
+        border: rgba(h.border_rgb, border_a),
+        divider: rgba(h.border_rgb, divider_a),
+        glass_tint: rgba(h.glass_tint_rgb, glass_a),
+        glass_rim: rgba(h.glass_rim_rgb, rim_a),
+        text: rgb(h.text),
+        text_secondary: rgb(h.text_secondary),
+        muted: rgb(h.muted),
+        accent: rgb(h.accent),
+        accent_fg: rgb(h.accent_fg),
+        accent_soft: rgba(h.accent, soft_a),
+        secondary: rgb(h.secondary),
+        secondary_fg: rgb(h.secondary_fg),
+        secondary_soft: rgba(h.secondary, soft_a),
+        danger: rgb(h.danger),
+        danger_fg: rgb(h.danger_fg),
+        danger_soft: rgba(h.danger, danger_a),
+        ok: rgb(h.ok),
+        warn: rgb(h.warn),
+        role_personal: rgb(h.role_personal),
+        role_work: rgb(h.role_work),
+        role_deploy: rgb(h.role_deploy),
+        role_server: rgb(h.role_server),
+    }
+}
+
+/// Maps an SSH key [[vault.Role]] to its theme-harmonized accent color.
+pub fn role_color(p: Palette, role: vault.Role) -> ui.Color {
+    match role {
+        .Personal => p.role_personal,
+        .Work => p.role_work,
+        .Production => p.danger,
+        .Staging => p.warn,
+        .Deploy => p.role_deploy,
+        .Signing => p.role_server,
+        .Custom { .. } => p.role_server,
+    }
+}
+
+/// Maps an SSH key [[vault.Role]] to a semantic badge tone (legacy kit helper).
 pub fn role_badge_tone(role: vault.Role) -> ui.kit.BadgeTone {
     match role {
         .Personal => .Link,
@@ -336,8 +458,8 @@ pub fn sync_badge_tone(mode: vault.sync.Mode) -> ui.kit.BadgeTone {
 
 /// Shortens an OpenSSH SHA-256 fingerprint for compact mobile key rows.
 pub fn compact_fingerprint(fp: str) -> str {
-    if fp.len() <= 26u64 { return fp.clone() }
-    let head = fp[0..18]
+    if fp.len() <= 24u64 { return fp.clone() }
+    let head = fp[0..16]
     let tail = fp[fp.len() - 6u64..fp.len()]
     "${head}...${tail}"
 }

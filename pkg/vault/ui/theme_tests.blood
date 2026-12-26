@@ -1,8 +1,8 @@
-/// Unit tests for the 6-theme Light/Dark palette system and iOS Liquid Glass vs Android
-/// Material 3 style builders.
+/// Unit tests for the 6-theme complementary palette system, WCAG 2.1 AA/AAA contrast ratios,
+/// and iOS Liquid Glass vs Android Material 3 style builders.
 namespace vault.ui_theme_tests
 
-test "each mode provides 3 distinct themes with matching mode metadata" {
+test "each mode provides 3 distinct themes with matching mode metadata and complementary accents" {
     let dark = vault.ui.ThemeVariant.for_mode(.Dark)
     let light = vault.ui.ThemeVariant.for_mode(.Light)
     assert dark.len() == 3u64
@@ -21,16 +21,65 @@ test "each mode provides 3 distinct themes with matching mode metadata" {
         assert !v.tagline().is_empty()
     }
 
-    // All 6 palettes have distinct canvas backgrounds.
     let p_obs = vault.ui.palette_for(.Obsidian)
     let p_mid = vault.ui.palette_for(.Midnight)
     let p_car = vault.ui.palette_for(.Carbon)
     let p_por = vault.ui.palette_for(.Porcelain)
     let p_mis = vault.ui.palette_for(.Mist)
     let p_san = vault.ui.palette_for(.Sand)
+
+    // All 6 palettes have distinct canvas backgrounds and distinct primary accents within each mode.
     assert p_obs.bg != p_mid.bg && p_obs.bg != p_car.bg && p_mid.bg != p_car.bg
     assert p_por.bg != p_mis.bg && p_por.bg != p_san.bg && p_mis.bg != p_san.bg
-    assert p_obs.bg != p_por.bg
+    assert p_obs.accent != p_mid.accent && p_obs.accent != p_car.accent && p_mid.accent != p_car.accent
+    assert p_por.accent != p_mis.accent && p_por.accent != p_san.accent && p_mis.accent != p_san.accent
+
+    // Every theme pairs a distinct primary accent with a complementary secondary accent
+    // and maintains a 4-step tonal surface ladder (`bg != surface != surface_elevated != surface_pill`).
+    let all: Vec<vault.ui.ThemeVariant> = [.Obsidian, .Midnight, .Carbon, .Porcelain, .Mist, .Sand]
+    for v in all {
+        let p = vault.ui.palette_for(v)
+        assert p.accent != p.secondary
+        assert p.accent != p.danger
+        assert p.bg != p.surface
+        assert p.surface != p.surface_elevated
+        assert p.surface_elevated != p.surface_pill
+        assert vault.ui.role_color(p, .Personal) == p.role_personal
+        assert vault.ui.role_color(p, .Work) == p.role_work
+        assert vault.ui.role_color(p, .Production) == p.danger
+    }
+}
+
+test "all 6 complementary themes satisfy WCAG 2.1 AAA primary text and AA accent/button contrast" {
+    let all: Vec<vault.ui.ThemeVariant> = [.Obsidian, .Midnight, .Carbon, .Porcelain, .Mist, .Sand]
+    for v in all {
+        let h = vault.ui.palette_hex(v)
+        // Primary text meets WCAG AAA (>= 7.0:1) across every tonal surface step.
+        assert ui.tokens.meets_aaa(h.text, h.bg)
+        assert ui.tokens.meets_aaa(h.text, h.surface)
+        assert ui.tokens.meets_aaa(h.text, h.surface_elevated)
+        assert ui.tokens.meets_aaa(h.text, h.surface_pill)
+
+        // Secondary and muted copy meet WCAG AA (>= 4.5:1) on primary surfaces.
+        assert ui.tokens.meets_aa(h.text_secondary, h.surface)
+        assert ui.tokens.meets_aa(h.text_secondary, h.surface_pill)
+        assert ui.tokens.meets_aa(h.muted, h.surface)
+
+        // Solid primary, complementary secondary, and destructive buttons meet WCAG AA (>= 4.5:1).
+        assert ui.tokens.meets_aa(h.accent_fg, h.accent)
+        assert ui.tokens.meets_aa(h.secondary_fg, h.secondary)
+        assert ui.tokens.meets_aa(h.danger_fg, h.danger)
+
+        // Accents, semantic colors, and role colors meet WCAG AA (>= 4.5:1) on card surfaces.
+        assert ui.tokens.meets_aa(h.accent, h.surface)
+        assert ui.tokens.meets_aa(h.secondary, h.surface)
+        assert ui.tokens.meets_aa(h.danger, h.surface)
+        assert ui.tokens.meets_aa(h.ok, h.surface)
+        assert ui.tokens.meets_aa(h.role_personal, h.surface)
+        assert ui.tokens.meets_aa(h.role_work, h.surface)
+        assert ui.tokens.meets_aa(h.role_deploy, h.surface)
+        assert ui.tokens.meets_aa(h.role_server, h.surface)
+    }
 }
 
 test "ThemeChoice preserves remembered dark and light selections across mode toggles" {

@@ -127,7 +127,7 @@ pub fn floating_bar_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) 
             glass_rim: .Some(ios_glass_rim(mode)),
         },
         .AndroidMaterial3 => ui.Style {
-            bg: .Some(p.surface_container),
+            bg: .Some(p.surface_pill),
             border_w: 0.0,
             radius: 20.0,
             corners: .Rounded,
@@ -138,8 +138,8 @@ pub fn floating_bar_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) 
 
 /// Small floating glass pill button (iOS header actions) vs tonal M3 pill button (Android).
 pub fn chrome_pill_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
-    let hover = ui.Color.over_srgb(p.surface_container, p.text, 0.06)
-    let pressed = ui.Color.over_srgb(p.surface_container, p.text, 0.12)
+    let hover = ui.Color.over_srgb(p.surface_pill, p.text, 0.06)
+    let pressed = ui.Color.over_srgb(p.surface_pill, p.text, 0.12)
     match platform {
         .IosLiquidGlass => ui.Style {
             bg: .Some(p.glass_tint),
@@ -155,7 +155,7 @@ pub fn chrome_pill_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -
             glass_rim: .Some(ios_glass_rim(mode)),
         },
         .AndroidMaterial3 => ui.Style {
-            bg: .Some(p.surface_container),
+            bg: .Some(p.surface_pill),
             hover_bg: .Some(hover),
             pressed_bg: .Some(pressed),
             color: .Some(p.text),
@@ -202,10 +202,10 @@ pub fn fab_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Sty
             shadow_alpha,
         },
         .AndroidMaterial3 => ui.Style {
-            bg: .Some(p.accent_container),
-            hover_bg: .Some(ui.Color.over_srgb(p.accent_container, p.accent_container_fg, 0.08)),
-            pressed_bg: .Some(ui.Color.over_srgb(p.accent_container, p.accent_container_fg, 0.14)),
-            color: .Some(p.accent_container_fg),
+            bg: .Some(p.accent),
+            hover_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.08)),
+            pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.14)),
+            color: .Some(p.accent_fg),
             font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
             radius: 16.0,
             corners: .Rounded,
@@ -219,7 +219,7 @@ pub fn fab_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Sty
 
 /// Tonal secondary action button (Copy, Cancel, Back).
 pub fn secondary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
-    let bg = p.surface_container
+    let bg = p.surface_pill
     let hover = ui.Color.over_srgb(bg, p.text, 0.06)
     let pressed = ui.Color.over_srgb(bg, p.text, 0.12)
     let corners = match platform {
@@ -242,9 +242,9 @@ pub fn secondary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
 /// Tonal danger button used for key deletion and delete confirmation.
 pub fn danger_button_style(p: Palette) -> ui.Style {
     ui.Style {
-        bg: .Some(p.danger_bg),
-        hover_bg: .Some(ui.Color.over_srgb(p.danger_bg, p.danger, 0.10)),
-        pressed_bg: .Some(ui.Color.over_srgb(p.danger_bg, p.danger, 0.20)),
+        bg: .Some(p.danger_soft),
+        hover_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.10)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.20)),
         border_w: 1.0,
         border: .Some(p.danger.with_alpha(0.30)),
         color: .Some(p.danger),
@@ -266,10 +266,10 @@ pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style
     }
     if active {
         ui.Style {
-            bg: .Some(p.accent_container),
-            border_w: 1.0,
-            border: .Some(p.accent.with_alpha(0.45)),
-            color: .Some(p.accent_container_fg),
+            bg: .Some(p.accent_soft),
+            border_w: 1.5,
+            border: .Some(p.accent),
+            color: .Some(p.accent),
             font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
             radius,
             corners,
@@ -277,8 +277,8 @@ pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style
         }
     } else {
         ui.Style {
-            bg: .Some(p.surface_container),
-            hover_bg: .Some(ui.Color.over_srgb(p.surface_container, p.text, 0.05)),
+            bg: .Some(p.surface_pill),
+            hover_bg: .Some(ui.Color.over_srgb(p.surface_pill, p.text, 0.05)),
             border_w: 1.0,
             border: .Some(p.border),
             color: .Some(p.muted),
