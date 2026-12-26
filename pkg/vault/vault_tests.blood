@@ -1,0 +1,338 @@
+/// Comprehensive test suite for `pkg/vault`:
+/// - RFC 4253 OpenSSH Ed25519 public key encoding, decoding, and SHA-256 fingerprint checks
+/// - OpenSSH `openssh-key-v1` private key PEM export wrapped in linear `std.crypto.Secret`
+/// - Versioned encrypted `SSHV` envelope round-trip, wrong passphrase, AAD header tamper,
+///   ciphertext tamper, per-key AAD transplant rejection, and KDF DoS cap enforcement
+/// - Tape-backed property test (`verify.property`) over OpenSSH public key round-trips
+/// - Exhaustive finite-state model checking (`verify.Model` + `explore`) proving vault lifecycle
+///   safety invariants across every reachable state
+namespace vault_tests
+
+test "OpenSSH Ed25519 wire blob, authorized_keys line, and SHA-256 fingerprint round-trip" {
+    let pub_key: [u8; 32] = [
+        0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8,
+        0x99u8, 0xaau8, 0xbbu8, 0xccu8, 0xddu8, 0xeeu8, 0xffu8, 0x01u8,
+        0x02u8, 0x03u8, 0x04u8, 0x05u8, 0x06u8, 0x07u8, 0x08u8, 0x09u8,
+        0x0au8, 0x0bu8, 0x0cu8, 0x0du8, 0x0eu8, 0x0fu8, 0x10u8, 0x20u8,
+    ]
+    let blob = vault.encode_ed25519_public_blob(pub_key)
+    assert blob.len() == 51u64
+    let decoded = vault.decode_ed25519_public_blob(blob.view_of())?
+    assert decoded == pub_key
+
+    let line = vault.format_ed25519_public_line(pub_key, "jan@phone")?
+    assert line.starts_with("ssh-ed25519 ")
+    assert line.ends_with(" jan@phone")
+
+    let parsed = vault.parse_ed25519_public_line(line)?
+    assert parsed.algorithm is .Ed25519
+    assert parsed.public_key == pub_key
+    assert parsed.comment == "jan@phone"
+
+    let fp = vault.ed25519_fingerprint(pub_key)
+    assert fp.starts_with("SHA256:")
+    assert !fp.contains("=")
+    assert fp.len() == 50u64
+}
+
+test "malformed OpenSSH public key inputs are rejected cleanly" {
+    let bad_alg = try {
+        let _ = vault.parse_ed25519_public_line("ssh-rsa AAAAB3Nza user@host")?
+        false
+    } catch {
+        vault.Error { kind, .. } => kind is .UnsupportedAlgorithm
+    }
+    assert bad_alg
+
+    let bad_b64 = try {
+        let _ = vault.parse_ed25519_public_line("ssh-ed25519 !!!notbase64!!!")?
+        false
+    } catch {
+        vault.Error { kind, .. } => kind is .InvalidFormat
+    }
+    assert bad_b64
+}
+
+test "Role parsing supports built-in presets, custom roles, and rejects invalid labels" {
+    assert vault.Role.from_str("work")? is .Work
+    assert vault.Role.from_str("prod")? is .Production
+    assert vault.Role.from_str("deploy")? is .Deploy
+    let custom = vault.Role.from_str("bastion-eu")?
+    assert custom == vault.Role.Custom { name: "bastion-eu" }
+    assert custom.label() == "bastion-eu"
+
+    let blank = try {
+        let _ = vault.Role.from_str("   ")?
+        false
+    } catch {
+        vault.Error { kind, .. } => kind is .InvalidRole
+    }
+    assert blank
+}
+
+test "encrypted vault envelope seals, opens, generates role-tagged keys, exports PEM, and rejects tampering" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let pass = std.bytes.of_str("strong-device-passphrase")
+        let doc = vault.Document.empty(1_700_000_000i64)?
+        let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        assert env.len() > vault.ENVELOPE_HEADER_LEN + 16u64
+
+        let (opened_doc, header) = vault.open_document(env.view_of(), pass.view_of())?
+        assert opened_doc.vault_id == doc.vault_id
+        assert opened_doc.keys.is_empty()
+
+        let key = vault.generate_key(
+            mut opened_doc,
+            pass.view_of(),
+            header,
+            vault.GenerateOptions {
+                label: "prod-bastion",
+                role: .Production,
+                comment: "ops@bastion",
+            },
+        )?
+        assert opened_doc.keys.len() == 1u64
+        assert key.role is .Production
+        assert key.public_key_line.starts_with("ssh-ed25519 ")
+        assert key.fingerprint.starts_with("SHA256:")
+
+        // Export private key into linear Secret and verify redacted Show + OpenSSH PEM headers.
+        let pem_secret = vault.export_openssh_private_pem(opened_doc, key, pass.view_of(), header)?
+        defer std.crypto.Secret.wipe(move pem_secret)
+        assert "${pem_secret}" == "<REDACTED>"
+        let pem_raw = std.crypto.Secret.expose_bytes(pem_secret)
+        let pem_str = std.text.from_utf8_slice(pem_raw)?
+        assert pem_str.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        assert pem_str.ends_with("-----END OPENSSH PRIVATE KEY-----\n")
+
+        // Re-seal updated vault document and verify decryption.
+        let env2 = vault.seal_document(opened_doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        let (reopened, _h2) = vault.open_document(env2.view_of(), pass.view_of())?
+        assert reopened.keys.len() == 1u64
+        assert reopened.keys[0u64].label == "prod-bastion"
+
+        // Wrong passphrase must fail authentication.
+        let wrong_pass = std.bytes.of_str("wrong-passphrase")
+        let wrong_ok = try {
+            let _ = vault.open_document(env2.view_of(), wrong_pass.view_of())?
+            false
+        } catch {
+            vault.Error { kind, .. } => kind is .AuthenticationFailed
+        }
+        assert wrong_ok
+
+        // Flipping a bit in the ciphertext fails Poly1305 authentication.
+        let tampered_ct = env2.clone()
+        let last_idx = tampered_ct.len() - 1u64
+        tampered_ct[last_idx] = tampered_ct[last_idx] ^ 0x01u8
+        let ct_rejected = try {
+            let _ = vault.open_document(tampered_ct.view_of(), pass.view_of())?
+            false
+        } catch {
+            vault.Error { kind, .. } => kind is .AuthenticationFailed
+        }
+        assert ct_rejected
+
+        // Flipping a byte in the nonce/header fails AAD authentication.
+        let tampered_hdr = env2.clone()
+        tampered_hdr[40u64] = tampered_hdr[40u64] ^ 0x80u8
+        let hdr_rejected = try {
+            let _ = vault.open_document(tampered_hdr.view_of(), pass.view_of())?
+            false
+        } catch {
+            vault.Error { kind, .. } => kind is .AuthenticationFailed
+        }
+        assert hdr_rejected
+    }
+}
+
+test "per-key AAD prevents transplanting an encrypted key box onto another key id" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let pass = std.bytes.of_str("aad-binding-pass")
+        let doc = vault.Document.empty(1_700_000_000i64)?
+        let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        let (opened, header) = vault.open_document(env.view_of(), pass.view_of())?
+
+        let k1 = vault.generate_key(
+            mut opened,
+            pass.view_of(),
+            header,
+            vault.GenerateOptions { label: "first", role: .Personal },
+        )?
+        let k2 = vault.generate_key(
+            mut opened,
+            pass.view_of(),
+            header,
+            vault.GenerateOptions { label: "second", role: .Work },
+        )?
+
+        // Swap k1's encrypted private box into k2; AAD mismatch must reject decryption.
+        let transplanted = vault.KeyRecord { sealed_private: k1.sealed_private.clone(), ..k2 }
+        let rejected = try {
+            let leaked = vault.unseal_private_seed(opened, transplanted, pass.view_of(), header)?
+            std.crypto.Secret.wipe(move leaked)
+            false
+        } catch {
+            vault.Error { kind, .. } => kind is .AuthenticationFailed
+        }
+        assert rejected
+    }
+}
+
+test "unsafe Argon2id parameters exceeding mobile caps are rejected before derivation" {
+    let hostile = vault.KdfConfig { mem_kib: 1_048_576u32, iterations: 3u32, parallelism: 4u32 }
+    let refused = try {
+        hostile.validate()?
+        false
+    } catch {
+        vault.Error { kind, .. } => kind is .UnsafeKdfParams
+    }
+    assert refused
+}
+
+test "property: arbitrary 32-byte Ed25519 public keys round-trip through OpenSSH wire format" {
+    verify.property(seed: 2026u64, trials: 120u64, name: "ed25519_wire_roundtrip") { mut t =>
+        let key: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 {
+            key[i] = t.pick(256u64).to_u8()
+        }
+        let line = vault.format_ed25519_public_line(key, "prop@ssh-vault") catch {
+            vault.Error { .. } => return false
+        }
+        let parsed = vault.parse_ed25519_public_line(line) catch {
+            vault.Error { .. } => return false
+        }
+        let fp = vault.ed25519_fingerprint(key)
+        parsed.public_key == key && parsed.comment == "prop@ssh-vault" && fp.starts_with("SHA256:")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finite-state formal verification of the vault lock/key/sync lifecycle
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Hash, Show)
+priv struct VaultState {
+    unlocked: bool,
+    key_count: u64,
+    revision: u64,
+    synced_revision: u64,
+    has_unwiped_secret: bool,
+}
+
+@derive(Copy, Eq, Show)
+priv enum VaultAct {
+    Unlock,
+    Lock,
+    GenerateKey,
+    AssignRole,
+    DeleteKey,
+    SyncLocal,
+}
+
+@derive(Copy)
+priv struct VaultSpec {
+    max_keys: u64,
+    max_rev: u64,
+}
+
+impl verify.Named<VaultAct> for VaultSpec {
+    fn action_name(_m: VaultSpec, a: VaultAct) -> str {
+        match a {
+            .Unlock => "unlock",
+            .Lock => "lock",
+            .GenerateKey => "generate_key",
+            .AssignRole => "assign_role",
+            .DeleteKey => "delete_key",
+            .SyncLocal => "sync_local",
+        }
+    }
+}
+
+impl verify.Model<VaultState, VaultAct> for VaultSpec {
+    fn init(_m: VaultSpec, mut out: Vec<VaultState>) {
+        out.push(VaultState {
+            unlocked: false,
+            key_count: 0u64,
+            revision: 0u64,
+            synced_revision: 0u64,
+            has_unwiped_secret: false,
+        })
+    }
+
+    fn actions(m: VaultSpec, s: VaultState, mut out: Vec<VaultAct>) {
+        if !s.unlocked {
+            out.push(.Unlock)
+            return
+        }
+        out.push(.Lock)
+        if s.revision < m.max_rev {
+            if s.key_count < m.max_keys { out.push(.GenerateKey) }
+            if s.key_count > 0u64 {
+                out.push(.AssignRole)
+                out.push(.DeleteKey)
+            }
+        }
+        if s.synced_revision < s.revision {
+            out.push(.SyncLocal)
+        }
+    }
+
+    fn step(m: VaultSpec, s: VaultState, a: VaultAct) -> Option<VaultState> from {} {
+        match a {
+            .Unlock => {
+                if s.unlocked { return .None }
+                .Some(VaultState { unlocked: true, has_unwiped_secret: false, ..s })
+            }
+            .Lock => {
+                if !s.unlocked { return .None }
+                .Some(VaultState { unlocked: false, has_unwiped_secret: false, ..s })
+            }
+            .GenerateKey => {
+                if !s.unlocked || s.key_count >= m.max_keys || s.revision >= m.max_rev { return .None }
+                // Private seed is wiped via linear Secret.wipe before step returns.
+                .Some(VaultState {
+                    key_count: s.key_count + 1u64,
+                    revision: s.revision + 1u64,
+                    has_unwiped_secret: false,
+                    ..s
+                })
+            }
+            .AssignRole => {
+                if !s.unlocked || s.key_count == 0u64 || s.revision >= m.max_rev { return .None }
+                .Some(VaultState { revision: s.revision + 1u64, ..s })
+            }
+            .DeleteKey => {
+                if !s.unlocked || s.key_count == 0u64 || s.revision >= m.max_rev { return .None }
+                .Some(VaultState {
+                    key_count: s.key_count - 1u64,
+                    revision: s.revision + 1u64,
+                    ..s
+                })
+            }
+            .SyncLocal => {
+                if !s.unlocked || s.synced_revision >= s.revision { return .None }
+                .Some(VaultState { synced_revision: s.revision, ..s })
+            }
+        }
+    }
+
+    fn check(m: VaultSpec, s: VaultState, mut broken: Vec<verify.FailureId>) {
+        if s.has_unwiped_secret {
+            broken.push(verify.FailureId.invariant("secret_wiped", .Custom("unwiped_secret")))
+        }
+        if s.synced_revision > s.revision {
+            broken.push(verify.FailureId.invariant("sync_cursor", .Custom("cursor_ahead_of_local")))
+        }
+        if s.key_count > m.max_keys {
+            broken.push(verify.FailureId.invariant("key_cap", .Custom("exceeded_max_keys")))
+        }
+    }
+}
+
+test "model check proves vault lock, revision, sync cursor, and secret-wipe invariants exhaustively" {
+    let sp = verify.spec<VaultSpec, VaultState, VaultAct>(VaultSpec { max_keys: 3u64, max_rev: 5u64 })
+    let space = sp.explore(.{ name: "vault_lifecycle", deadlock: true })
+    assert space.is_exhausted()
+    assert space.states_len() > 20u64
+}

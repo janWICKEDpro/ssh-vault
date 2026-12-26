@@ -1,0 +1,35 @@
+/// Android shared library entry (`ssh-vault-android`) implementing the `AndroidApp.h` C23 ABI
+/// over `ui.android.Surface` and exporting the native Kotlin/JNI bridge for Copy, Share Sheet,
+/// and encrypted vault persistence. Cross-compiles via `--target android-arm64 --emit cdylib`.
+Package {
+    name: "ssh-vault-android"
+    caps: [.Clock, .Random]
+    test_caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "vault" },
+        Dep { name: "vault.platform" },
+        Dep { name: "vault.ui", allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "blood_vault_poll_action",
+            "blood_vault_load_envelope",
+        ]
+    }
+    batches: [
+        Batch { name: "ssh-vault-android", include: ["apps/ssh-vault-android/*.blood"], exclude: ["apps/ssh-vault-android/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/ssh-vault-android/*.blood"] }
+    ]
+}

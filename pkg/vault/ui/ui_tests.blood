@@ -1,0 +1,107 @@
+/// Headless end-to-end UI tests exercising the shared mobile screens with `ui.FakeShell` and
+/// `ui.OutlineText` (zero GPU or device required).
+namespace vault.ui_tests
+
+priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
+    let cmds = ui.Cmds.new<vault.ui.Msg>()
+    vault.ui.apply(mut m, move msg, mut cmds)
+}
+
+test "full mobile user journey: create vault, generate key with role, copy, native share, lock, and unlock" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let model = vault.ui.Model.new(vault.KdfConfig.test_fast())
+        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let shell = ui.FakeShell {}
+
+        // 1. Initial locked frame renders cleanly on iPhone-sized viewport.
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        assert !model.is_unlocked()
+        assert model.screen is .Locked
+
+        // 2. Enter passphrase and create encrypted local vault.
+        apply_step(mut model, .PassphraseChanged("correct horse battery staple"))
+        apply_step(mut model, .UnlockOrCreateVault)
+        assert model.is_unlocked()
+        assert model.screen is .Keys
+        assert model.has_existing_vault()
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+
+        // Drain initial SaveVaultEnvelope + HapticSuccess actions.
+        let saw_save = false
+        while model.actions.pop_front() is .Some(act) {
+            if act is .SaveVaultEnvelope { .. } { saw_save = true }
+        }
+        assert saw_save
+
+        // 3. Open Generate Key screen, assign Production role, and generate a real Ed25519 key.
+        apply_step(mut model, .OpenGenerate)
+        assert model.screen is .Generate
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+
+        apply_step(mut model, .DraftLabelChanged("prod-gateway"))
+        apply_step(mut model, .SelectDraftRole(.Production))
+        apply_step(mut model, .DraftCommentChanged("ops@gateway"))
+        apply_step(mut model, .SubmitGenerate)
+
+        let .Some(doc) = model.doc else { assert false; return }
+        assert doc.keys.len() == 1u64
+        let key = doc.keys[0u64].clone()
+        assert key.label == "prod-gateway"
+        assert key.role is .Production
+        assert key.public_key_line.starts_with("ssh-ed25519 ")
+        assert key.public_key_line.ends_with(" ops@gateway")
+        assert key.fingerprint.starts_with("SHA256:")
+        assert model.screen is .Detail { .. }
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+
+        // Clear generation actions before testing Copy and Share.
+        while model.actions.pop_front() is .Some(_) {}
+
+        // 4. Copy and natively share the public key; verify platform actions carry exact data.
+        apply_step(mut model, .CopyPublicKey(key.id.value.clone()))
+        apply_step(mut model, .SharePublicKey(key.id.value.clone()))
+
+        let .Some(copy_act) = model.actions.pop_front() else { assert false; return }
+        assert copy_act == vault.platform.Action.CopyPublicKey {
+            label: "prod-gateway",
+            public_key_line: key.public_key_line.clone(),
+        }
+        let .Some(haptic_act) = model.actions.pop_front() else { assert false; return }
+        assert haptic_act is .HapticSuccess
+        let .Some(share_act) = model.actions.pop_front() else { assert false; return }
+        assert share_act == vault.platform.Action.SharePublicKey {
+            label: "prod-gateway",
+            role_label: "Production",
+            fingerprint: key.fingerprint.clone(),
+            public_key_line: key.public_key_line.clone(),
+        }
+
+        // 5. Reassign role to Deploy and render filtered Keys list.
+        apply_step(mut model, .ReassignRole { key_id: key.id.value.clone(), role: .Deploy })
+        apply_step(mut model, .BackToKeys)
+        apply_step(mut model, .FilterRole(.Only { role: .Deploy }))
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+
+        // 6. Snapshot never leaks passphrase and restores locked state with encrypted envelope.
+        let snap = model.to_snapshot_bytes()
+        let snap_text = std.text.from_utf8(snap.clone())?
+        assert !snap_text.contains("correct horse battery staple")
+
+        let restored = vault.ui.Model.from_snapshot_bytes(snap.view_of(), vault.KdfConfig.test_fast())
+        assert !restored.is_unlocked()
+        assert restored.has_existing_vault()
+
+        // 7. Wrong passphrase is rejected; original passphrase unlocks and preserves our key + role.
+        apply_step(mut restored, .PassphraseChanged("wrong-pass"))
+        apply_step(mut restored, .UnlockOrCreateVault)
+        assert !restored.is_unlocked()
+        assert restored.banner_is_error
+
+        apply_step(mut restored, .PassphraseChanged("correct horse battery staple"))
+        apply_step(mut restored, .UnlockOrCreateVault)
+        assert restored.is_unlocked()
+        let .Some(reopened_doc) = restored.doc else { assert false; return }
+        assert reopened_doc.keys.len() == 1u64
+        assert reopened_doc.keys[0u64].role is .Deploy
+    }
+}

@@ -1,0 +1,42 @@
+/// Visual tokens and role-to-badge mappings for the mobile SSH key vault UI.
+namespace vault.ui
+
+/// Maps an SSH key [[vault.Role]] to a distinct semantic badge tone so users can distinguish
+/// production, deploy, work, and personal keys at a glance.
+pub fn role_badge_tone(role: vault.Role) -> ui.kit.BadgeTone {
+    match role {
+        .Personal => .Link,
+        .Work => .Ok,
+        .Production => .Danger,
+        .Staging => .Warn,
+        .Deploy => .Accent,
+        .Signing => .Neutral,
+        .Custom { .. } => .Neutral,
+    }
+}
+
+/// Maps sync mode to a status pill tone.
+pub fn sync_badge_tone(mode: vault.sync.Mode) -> ui.kit.BadgeTone {
+    match mode {
+        .LocalOnly => .Neutral,
+        .SessionActive => .Ok,
+        .SessionPaused => .Warn,
+        .ConflictPending => .Danger,
+    }
+}
+
+/// Returns the mobile palette tokens matching `theme`.
+pub fn palette(theme: ui.tokens.Theme) -> ui.Theme {
+    match theme {
+        .Dark => ui.Theme.dark(),
+        .Light => ui.Theme.light(),
+    }
+}
+
+/// Shortens an OpenSSH fingerprint or public key line for compact mobile cards.
+pub fn compact_fingerprint(fp: str) -> str {
+    if fp.len() <= 24u64 { return fp.clone() }
+    let head = fp[0..18]
+    let tail = fp[fp.len() - 6u64..fp.len()]
+    "${head}...${tail}"
+}

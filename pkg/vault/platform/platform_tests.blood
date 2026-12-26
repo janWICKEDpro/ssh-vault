@@ -1,0 +1,42 @@
+/// Unit tests for the mobile platform action queue, JSON wire encoding, and Host stub.
+namespace vault.platform_tests
+
+test "ActionQueue preserves FIFO order and round-trips actions through JSON" {
+    let q = vault.platform.ActionQueue.new()
+    assert q.is_empty()
+
+    q.push(.CopyPublicKey {
+        label: "prod-bastion",
+        public_key_line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@ssh-vault",
+    })
+    q.push(.SharePublicKey {
+        label: "prod-bastion",
+        role_label: "Production",
+        fingerprint: "SHA256:abcdef",
+        public_key_line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@ssh-vault",
+    })
+    q.push(.HapticSuccess)
+    assert q.len() == 3u64
+
+    let .Some(first) = q.pop_front() else { assert false; return }
+    let encoded_first = first.to_json()
+    let decoded_first = vault.platform.Action.from_json(encoded_first)?
+    assert decoded_first == first
+
+    let .Some(second) = q.pop_front() else { assert false; return }
+    let decoded_second = vault.platform.Action.from_json(second.to_json())?
+    assert decoded_second == second
+
+    let .Some(third) = q.pop_front() else { assert false; return }
+    assert third is .HapticSuccess
+    assert q.is_empty()
+    assert q.pop_front() is .None
+}
+
+test "Host.Stub accepts copy and share calls headlessly" {
+    provide { vault.platform.Host.Stub } {
+        assert vault.platform.Host.copy_public_key("laptop", "ssh-ed25519 AAAA")
+        assert vault.platform.Host.share_public_key("laptop", "Work", "SHA256:xyz", "ssh-ed25519 AAAA")
+        assert vault.platform.Host.biometric_state() is .Unavailable
+    }
+}

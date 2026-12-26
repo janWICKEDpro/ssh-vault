@@ -1,0 +1,34 @@
+/// iOS static library entry (`ssh-vault-ios`) implementing the `BloodViewController.m` C ABI
+/// over `ui.ios.Surface` and exporting the native Swift bridge for Copy, Share Sheet, and vault
+/// envelope persistence. Cross-compiles via `--target ios-arm64 --emit staticlib`.
+Package {
+    name: "ssh-vault-ios"
+    caps: [.Clock, .Random]
+    test_caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "vault" },
+        Dep { name: "vault.platform" },
+        Dep { name: "vault.ui", allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "blood_ios_open",
+            "blood_ios_close",
+            "blood_ios_event",
+            "blood_ios_snapshot",
+            "blood_vault_poll_action",
+            "blood_vault_load_envelope",
+        ]
+    }
+    batches: [
+        Batch { name: "ssh-vault-ios", include: ["apps/ssh-vault-ios/*.blood"], exclude: ["apps/ssh-vault-ios/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/ssh-vault-ios/*.blood"] }
+    ]
+}

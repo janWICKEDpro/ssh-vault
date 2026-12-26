@@ -1,0 +1,206 @@
+/// Android `BloodView` / `ANativeActivity` C23 ABI surface adapter for `ssh-vault`.
+///
+/// Shares the exact same `vault.ui` screens and `vault` crypto/domain layer as iOS while
+/// pairing with `ui.android.Surface` (Vulkan) and exporting the Kotlin platform action queue.
+namespace ssh_vault_android
+
+priv const EDITOR_MAX_BYTES: u32 = 256u32
+
+/// Per-View Android surface state stored behind an opaque generational `u64` handle.
+priv struct Session {
+    model: vault.ui.Model,
+    surface: ui.android.Surface<vault.ui.Msg>,
+}
+
+priv fn open_session(snapshot: [u8], kdf: vault.KdfConfig) -> u64 {
+    let model = vault.ui.Model.from_snapshot_bytes(snapshot, kdf)
+    let surface = ui.android.Surface.new<vault.ui.Msg>(256u64, model.theme)
+    std.hot.box_new<Session>(Session { model, surface })
+}
+
+priv fn close_session(handle: u64) -> bool {
+    std.hot.try_box_drop<Session>(handle)
+}
+
+priv fn dispatch_text_if_ime(
+    mut s: Session,
+    kind: u32,
+    text: [u8],
+) -> bool needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
+    if kind != ui.engine.EV_COMMIT && kind != ui.engine.EV_PREEDIT {
+        return false
+    }
+    let utf8 = std.text.from_utf8_slice(text) catch {
+        std.Malformed { .. } => return true
+    }
+    let input = if kind == ui.engine.EV_PREEDIT {
+        ui.Input.Preedit { text: utf8 }
+    } else {
+        ui.Input.Commit { text: utf8, composed: false }
+    }
+    s.surface.inner.window.input_with(
+        mut s.model,
+        move input,
+        vault.ui.draw,
+        |mut m, move msg, move cmds| {
+            vault.ui.apply(mut m, move msg, mut cmds)
+            move cmds
+        },
+    )
+    true
+}
+
+priv fn route_event(
+    mut s: Session,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
+    if reduce_motion {
+        s.surface.inner.window.prefer(.Reduced)
+    } else {
+        s.surface.inner.window.prefer(.Full)
+    }
+    if dispatch_text_if_ime(mut s, kind, text) {
+        return
+    }
+    // Predictive Back / hardware Escape navigates back from Generate or Detail before leaving.
+    if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
+        match s.model.screen {
+            .Generate => {
+                let cmds = ui.Cmds.new<vault.ui.Msg>()
+                vault.ui.apply(mut s.model, .CancelGenerate, mut cmds)
+                s.surface.inner.window.invalidate()
+                s.surface.inner.window.key_handled = true
+                return
+            }
+            .Detail { .. } => {
+                let cmds = ui.Cmds.new<vault.ui.Msg>()
+                vault.ui.apply(mut s.model, .BackToKeys, mut cmds)
+                s.surface.inner.window.invalidate()
+                s.surface.inner.window.key_handled = true
+                return
+            }
+            _ => {}
+        }
+    }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    ui.android.route_with(
+        mut s.surface.inner.window,
+        mut s.model,
+        ev,
+        vault.ui.draw,
+        |mut m, move msg, move cmds| {
+            vault.ui.apply(mut m, move msg, mut cmds)
+            move cmds
+        },
+    )
+}
+
+priv fn editor_budget(s: Session) -> u32 {
+    let focus = s.surface.inner.window.eph.focus
+    if !focus.is_none() && ui.engine.current_field(s.surface.inner.window, focus) is .Some(_) {
+        EDITOR_MAX_BYTES
+    } else {
+        0u32
+    }
+}
+
+priv fn can_navigate_back(s: Session) -> bool {
+    s.model.screen is .Generate | .Detail { .. }
+}
+
+priv fn write_snapshot_bytes(s: Session, mut out: [u8]) -> u64 {
+    let bytes = s.model.to_snapshot_bytes()
+    let _ = std.slice.copy_bytes(mut out, bytes.view_of())
+    bytes.len()
+}
+
+priv fn drain_next_action(mut s: Session, mut out: [u8]) -> u64 {
+    if s.model.actions.is_empty() { return 0u64 }
+    let encoded = std.bytes.of_str(s.model.actions.items[0u64].to_json())
+    let needed = encoded.len()
+    if out.len() < needed {
+        return needed
+    }
+    let _ = std.slice.copy_bytes(mut out, encoded.view_of())
+    let _ = s.model.actions.pop_front()
+    needed
+}
+
+/// Opens a new Android vault surface, restoring safe encrypted state from `snapshot` when present.
+@export("blood_android_open")
+pub fn blood_android_open(snapshot: [u8]) -> u64 {
+    open_session(snapshot, vault.KdfConfig.mobile_default())
+}
+
+/// Releases the Android surface handle.
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool {
+    close_session(handle)
+}
+
+/// Delivers one Android wire event and presents frames via Vulkan on `EV_TICK`.
+@export("blood_android_event")
+pub fn blood_android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0u32 }
+    defer { std.hot.box_put<Session>(handle, move s) }
+
+    provide { std.sys.Clock.Live, std.sys.Random.Live, vault.Crypto.Dev } {
+        route_event(mut s, kind, mods, a, b, now_ns, reduce_motion, text)
+    }
+
+    if kind == ui.engine.EV_TICK {
+        provide { ui.WindowHost } {
+            s.surface.frame_with(s.model, handle, vault.ui.draw)
+        }
+    }
+
+    let dirty = s.model.snapshot_dirty
+    s.model.snapshot_dirty = false
+    let flags = s.surface.requests(editor_budget(s), dirty)
+    // Bit 32 (`BLOOD_ANDROID_REQ_BACK`) tells BloodView that Back closes an inner screen.
+    if can_navigate_back(s) { flags | 32u32 } else { flags }
+}
+
+/// Serializes safe display/vault state for Android Activity recreation.
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0u64 }
+    defer { std.hot.box_put<Session>(handle, move s) }
+    let len = out.len()
+    write_snapshot_bytes(s, mut out[0u64..len])
+}
+
+/// Pops the next queued `vault.platform.Action` JSON payload for Kotlin (`Intent.ACTION_SEND`,
+/// `ClipboardManager`, encrypted file persistence, haptics).
+@export("blood_vault_poll_action")
+pub fn blood_vault_poll_action(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0u64 }
+    defer { std.hot.box_put<Session>(handle, move s) }
+    let len = out.len()
+    drain_next_action(mut s, mut out[0u64..len])
+}
+
+/// Injects persisted encrypted `SSHV` vault bytes from Android app storage into the locked surface.
+@export("blood_vault_load_envelope")
+pub fn blood_vault_load_envelope(handle: u64, envelope: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    defer { std.hot.box_put<Session>(handle, move s) }
+    let ok = s.model.load_envelope_bytes(envelope)
+    if ok { s.surface.inner.window.invalidate() }
+    ok
+}

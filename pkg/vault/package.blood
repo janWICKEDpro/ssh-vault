@@ -1,0 +1,15 @@
+/// Pure SSH key vault core (`namespace vault`): typed key and role domain model, RFC 4253
+/// OpenSSH Ed25519 public key and fingerprint codecs, versioned encrypted vault envelopes,
+/// and the pluggable `vault.Crypto` service boundary. Zero ambient host capabilities.
+Package {
+    name: "vault"
+    caps: []
+    test_caps: [.Clock, .Random]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+    batches: [
+        Batch { name: "vault", include: ["pkg/vault/*.blood"], exclude: ["pkg/vault/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vault/*.blood"] }
+    ]
+}

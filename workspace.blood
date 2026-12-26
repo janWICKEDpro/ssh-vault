@@ -1,0 +1,15 @@
+/// Workspace root for ssh-vault: a capability-scoped Blood workspace sharing one pure core,
+/// encrypted vault format, session sync contract, and mobile UI across iOS, Android, and CLI.
+Workspace {
+    toolchain: "0.0.23"
+    members: [
+        "pkg/vault",
+        "pkg/vault/store",
+        "pkg/vault/sync",
+        "pkg/vault/platform",
+        "pkg/vault/ui",
+        "apps/ssh-vault-cli",
+        "apps/ssh-vault-ios",
+        "apps/ssh-vault-android",
+    ]
+}

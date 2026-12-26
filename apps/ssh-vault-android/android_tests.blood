@@ -1,0 +1,30 @@
+/// Tests for the Android C23 ABI surface lifecycle, snapshot round-trip, and action bridge.
+namespace ssh_vault_android_tests
+
+test "Android session handle opens, loads encrypted vault, snapshots safely, and closes cleanly" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let empty: [u8; 0] = []
+        let h = ssh_vault_android.blood_android_open(empty)
+        assert h != 0u64
+
+        let doc = vault.Document.empty(1_700_000_000i64)?
+        let pass = std.bytes.of_str("android-test-pass")
+        let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        assert ssh_vault_android.blood_vault_load_envelope(h, env.view_of())
+
+        let zero_buf: [u8; 0] = []
+        let need = ssh_vault_android.blood_android_snapshot(h, mut zero_buf)
+        assert need > 0u64
+        let snap: Vec<u8> = Vec.filled(need, 0u8)
+        let slice = snap.items.slice_mut(0u64, need)
+        assert ssh_vault_android.blood_android_snapshot(h, mut slice) == need
+
+        assert ssh_vault_android.blood_vault_poll_action(h, mut zero_buf) == 0u64
+
+        let h2 = ssh_vault_android.blood_android_open(snap.view_of())
+        assert h2 != 0u64 && h2 != h
+        assert ssh_vault_android.blood_android_close(h)
+        assert !ssh_vault_android.blood_android_close(h)
+        assert ssh_vault_android.blood_android_close(h2)
+    }
+}

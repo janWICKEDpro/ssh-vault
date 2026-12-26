@@ -1,0 +1,210 @@
+/// Command-line interface for creating encrypted SSH vaults, generating role-tagged Ed25519
+/// keys, inspecting public keys and SHA-256 fingerprints, and checking local sync status.
+namespace ssh_vault_cli
+
+/// Subcommands supported by `ssh-vault-cli`.
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(help: "Create a new encrypted local vault")
+    Init {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+        @cli.Command(long: "fast-kdf", help: "Use lightweight Argon2id parameters for local dev testing")
+        fast_kdf: bool,
+    },
+    @cli.Command(help: "Generate a new Ed25519 SSH key and assign its role")
+    Generate {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+        @cli.Command(short: "l", long: "label", help: "Display label for the new key")
+        label: str,
+        @cli.Command(short: "r", long: "role", help: "Role for the key (personal, work, production, staging, deploy, signing, or custom)", default: "personal")
+        role: str,
+        @cli.Command(short: "c", long: "comment", help: "Optional OpenSSH public key comment", default: "")
+        comment: str,
+    },
+    @cli.Command(help: "List SSH keys stored in the vault with their roles and fingerprints")
+    List {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+        @cli.Command(short: "r", long: "role", help: "Filter output to one role", default: "")
+        role: str,
+    },
+    @cli.Command(help: "Print the OpenSSH public key line for a key id, prefix, or label")
+    Pubkey {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+        @cli.Command(positional: true, help: "Key id, id prefix, or label")
+        query: str,
+    },
+    @cli.Command(help: "Reassign the role of an existing SSH key")
+    Role {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+        @cli.Command(positional: true, help: "Key id, id prefix, or label")
+        query: str,
+        @cli.Command(short: "r", long: "role", help: "New role to assign")
+        role: str,
+    },
+    @cli.Command(help: "Show vault metadata, key count, and sync mode")
+    Status {
+        @cli.Command(short: "v", long: "vault", help: "Path to the encrypted vault file")
+        vault_path: str,
+        @cli.Command(short: "p", long: "passphrase", help: "Master passphrase protecting the vault")
+        passphrase: str,
+    },
+}
+
+priv fn write_line(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = "${line}\n"
+    let raw = std.bytes.of_str(text)
+    std.sys.Stdio.write_out(raw.view_of())?
+}
+
+priv fn save_doc(
+    vault_path: str,
+    passphrase: [u8],
+    doc: vault.Document,
+    header: vault.EnvelopeHeader,
+) needs { vault.Crypto, vault.store.Store } fails { vault.Error, vault.store.Error } {
+    let master = vault.Crypto.derive_key(passphrase, header.salt, header.kdf)?
+    defer std.crypto.Secret.wipe(move master)
+    let fresh_nonce = vault.random_nonce()?
+    let sealed = vault.seal_document_with_key(doc, master, header.salt, fresh_nonce, header.kdf)?
+    vault.store.Store.write_envelope(vault_path, sealed)?
+}
+
+/// Runs one parsed [[Command]] against the provided vault, crypto, storage, and sync services.
+pub fn run_command(cmd: Command)
+    needs { vault.Crypto, vault.store.Store, vault.sync.Transport, std.sys.Random, std.sys.Clock, std.sys.Stdio }
+    fails { vault.Error, vault.store.Error, std.sys.IoError }
+{
+    match move cmd {
+        .Init { vault_path, passphrase, fast_kdf } => {
+            if vault.store.Store.exists(vault_path)? {
+                fail vault.Error.new(.DuplicateKey, "vault file already exists at ${vault_path}")
+            }
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let kdf = if fast_kdf { vault.KdfConfig.test_fast() } else { vault.KdfConfig.mobile_default() }
+            let now_sec = std.time.wall_ns() / 1_000_000_000i64
+            let doc = vault.Document.empty(now_sec)?
+            let sealed = vault.seal_document(doc, pass_bytes.view_of(), kdf)?
+            vault.store.Store.write_envelope(vault_path, sealed)?
+            write_line("Initialized vault ${doc.vault_id} at ${vault_path}")?
+        }
+        .Generate { vault_path, passphrase, label, role, comment } => {
+            let parsed_role = vault.Role.from_str(role)?
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let raw = vault.store.Store.read_envelope(vault_path)?
+            let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
+            let rec = vault.generate_key(
+                mut doc,
+                pass_bytes.view_of(),
+                header,
+                vault.GenerateOptions { label, role: parsed_role, comment },
+            )?
+            save_doc(vault_path, pass_bytes.view_of(), doc, header)?
+            write_line("Generated ${rec.label} [${rec.role.label()}] (${rec.id.value})")?
+            write_line("Fingerprint: ${rec.fingerprint}")?
+            write_line(rec.public_key_line)?
+        }
+        .List { vault_path, passphrase, role } => {
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let raw = vault.store.Store.read_envelope(vault_path)?
+            let (doc, _header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
+            let filter_role: Option<vault.Role> = if role.trim().is_empty() {
+                .None
+            } else {
+                .Some(vault.Role.from_str(role)?)
+            }
+            let count = 0u64
+            for k in doc.keys {
+                let keep = match filter_role {
+                    .None => true,
+                    .Some(want) => k.role == want,
+                }
+                if keep {
+                    write_line("${k.id.value}  ${k.label}  [${k.role.label()}]  ${k.fingerprint}")?
+                    count += 1u64
+                }
+            }
+            if count == 0u64 {
+                write_line("No keys found.")?
+            }
+        }
+        .Pubkey { vault_path, passphrase, query } => {
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let raw = vault.store.Store.read_envelope(vault_path)?
+            let (doc, _header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
+            let rec = vault.find_key(doc, query)?
+            write_line(rec.public_key_line)?
+        }
+        .Role { vault_path, passphrase, query, role } => {
+            let next_role = vault.Role.from_str(role)?
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let raw = vault.store.Store.read_envelope(vault_path)?
+            let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
+            let existing = vault.find_key(doc, query)?
+            let updated = vault.assign_role(mut doc, existing.id, next_role)?
+            save_doc(vault_path, pass_bytes.view_of(), doc, header)?
+            write_line("Updated ${updated.label} role to ${updated.role.label()}")?
+        }
+        .Status { vault_path, passphrase } => {
+            let pass_bytes = std.bytes.of_str(passphrase)
+            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            let raw = vault.store.Store.read_envelope(vault_path)?
+            let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
+            let mode = vault.sync.Transport.mode()
+            write_line("Vault ID: ${doc.vault_id}")?
+            write_line("Revision: ${doc.revision}")?
+            write_line("Keys: ${doc.keys.len()}")?
+            write_line("KDF: Argon2id m=${header.kdf.mem_kib} KiB t=${header.kdf.iterations} p=${header.kdf.parallelism}")?
+            write_line("Sync: ${mode.label()}")?
+        }
+    }
+}
+
+/// Program entry wiring live OS services at the root boundary.
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        vault.Crypto.Dev,
+        vault.store.Store.LocalFile,
+        vault.sync.Transport.LocalOnly,
+    } {
+        try {
+            let cmd = cli.parse<Command>(std.os.args())?
+            run_command(move cmd)?
+            0u8
+        } catch {
+            vault.Error { kind, detail } => {
+                std.sys.Stdio.eprintln("ssh-vault: ${kind}: ${detail}")
+                1u8
+            }
+            vault.store.Error { kind, path, detail } => {
+                std.sys.Stdio.eprintln("ssh-vault: storage ${kind} (${path}): ${detail}")
+                1u8
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("ssh-vault: io error (${path}): ${kind.message()}")
+                1u8
+            }
+            u => cli.report(u),
+        }
+    }
+}

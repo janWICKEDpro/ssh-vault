@@ -1,0 +1,11 @@
+/// Mobile OS integration contracts (`namespace vault.platform`): native clipboard, native share
+/// sheet, hardware keychain wrapper, and a JSON wire queue drained by iOS Swift and Android
+/// Kotlin shells. Zero ambient capabilities.
+Package {
+    name: "vault.platform"
+    caps: []
+    batches: [
+        Batch { name: "vault.platform", include: ["pkg/vault/platform/*.blood"], exclude: ["pkg/vault/platform/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vault/platform/*.blood"] }
+    ]
+}

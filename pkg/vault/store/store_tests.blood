@@ -1,0 +1,53 @@
+/// Storage layer tests using both `std.sys.MemFs` and real `std.r#test.TempDir` atomic writes.
+namespace vault.store_tests
+
+test "LocalFile persists, checks existence, overwrites, and removes envelopes in MemFs" {
+    provide { std.sys.MemFs, vault.store.Store.LocalFile } {
+        let path = "/vaults/device/keys.sshvault"
+        assert !vault.store.Store.exists(path)?
+
+        let first = std.bytes.of_str("SSHV-envelope-v1")
+        vault.store.Store.write_envelope(path, first.clone())?
+        assert vault.store.Store.exists(path)?
+        assert vault.store.Store.read_envelope(path)? == first
+
+        let second = std.bytes.of_str("SSHV-envelope-v2-updated")
+        vault.store.Store.write_envelope(path, second.clone())?
+        assert vault.store.Store.read_envelope(path)? == second
+
+        vault.store.Store.remove(path)?
+        assert !vault.store.Store.exists(path)?
+
+        let missing = try {
+            let _ = vault.store.Store.read_envelope(path)?
+            false
+        } catch {
+            vault.store.Error { kind, .. } => kind is .NotFound
+        }
+        assert missing
+    }
+}
+
+test "LocalFile rejects empty paths cleanly" {
+    provide { std.sys.MemFs, vault.store.Store.LocalFile } {
+        let refused = try {
+            vault.store.Store.write_envelope("   ", [1u8, 2u8])?
+            false
+        } catch {
+            vault.store.Error { kind, .. } => kind is .InvalidPath
+        }
+        assert refused
+    }
+}
+
+test "LocalFile writes durable atomic vault files in TempDir" {
+    provide { std.sys.Host, vault.store.Store.LocalFile } {
+        let tmp = std.r#test.TempDir.with_prefix("ssh-vault-store")?
+        defer { let _ = try tmp.close(move tmp) }
+        let file = tmp.join("nested/keys.sshvault")
+        let payload = std.bytes.of_str("SSHV-real-disk-test")
+        vault.store.Store.write_envelope(file, payload.clone())?
+        assert vault.store.Store.exists(file)?
+        assert vault.store.Store.read_envelope(file)? == payload
+    }
+}

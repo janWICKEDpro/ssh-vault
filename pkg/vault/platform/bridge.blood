@@ -1,0 +1,105 @@
+/// Open mobile platform contracts and host-action wire queue for iOS and Android shells.
+namespace vault.platform
+
+/// Availability of device biometric authentication (Face ID / Touch ID / Android BiometricPrompt).
+@derive(Copy, Eq, Show, std.Json)
+pub enum BiometricState {
+    Unavailable,
+    Available,
+    Enrolled,
+}
+
+/// Native OS action emitted by the shared Blood UI and fulfilled by the Swift (iOS) or Kotlin
+/// (Android) host shell.
+///
+/// Using an explicit serializable command queue keeps `vault.ui` 100% pure (`caps: []`) and
+/// lets headless tests verify exact Copy and Native Share invocations without a device.
+@derive(Eq, Show, std.Json)
+pub enum Action {
+    /// Copy an OpenSSH public key line to the system clipboard (non-sensitive public material).
+    CopyPublicKey {
+        label: str,
+        public_key_line: str,
+    },
+    /// Open the native OS share sheet (`UIActivityViewController` on iOS, `Intent.ACTION_SEND` on Android).
+    SharePublicKey {
+        label: str,
+        role_label: str,
+        fingerprint: str,
+        public_key_line: str,
+    },
+    /// Persist the encrypted vault envelope bytes (base64) to device app storage.
+    SaveVaultEnvelope {
+        envelope_b64: str,
+    },
+    /// Request biometric authentication before unlocking the vault.
+    RequestBiometricUnlock {
+        reason: str,
+    },
+    /// Trigger subtle tactile feedback on mobile after copy or key generation.
+    HapticSuccess,
+}
+
+/// FIFO queue of pending [[Action]]s produced during UI updates and drained by the native shell.
+@derive(Eq, std.Json)
+pub struct ActionQueue {
+    pub items: Vec<Action> = [],
+}
+
+/// Creates an empty [[ActionQueue]].
+pub fn ActionQueue.new() -> ActionQueue {
+    ActionQueue { items: [] }
+}
+
+/// Appends `action` to the back of `q`.
+pub fn ActionQueue.push(mut q: ActionQueue, move action: Action) {
+    q.items.push(move action)
+}
+
+/// Number of queued platform actions awaiting delivery to the native shell.
+pub fn ActionQueue.len(q: ActionQueue) -> u64 {
+    q.items.len()
+}
+
+/// Whether no actions are waiting in `q`.
+pub fn ActionQueue.is_empty(q: ActionQueue) -> bool {
+    q.items.is_empty()
+}
+
+/// Pops the oldest pending [[Action]] in FIFO order, or `.None` when empty.
+pub fn ActionQueue.pop_front(mut q: ActionQueue) -> Option<Action> {
+    if q.items.is_empty() { return .None }
+    let removed = q.items.remove(0u64) catch {
+        NotFound {} => return .None
+    }
+    .Some(removed)
+}
+
+/// Serializes `action` as UTF-8 JSON for crossing the C ABI into Swift or Kotlin.
+pub fn Action.to_json(action: Action) -> str {
+    std.json.encode(action)
+}
+
+/// Decodes a JSON-encoded [[Action]].
+pub fn Action.from_json(raw: str) -> Action fails { std.json.Bad } {
+    std.json.decode<Action>(raw)?
+}
+
+/// Open platform service for direct synchronous integration (CLI, desktop, or native FFI layers).
+pub shareable service Host {
+    /// Copies `public_key_line` to the system clipboard.
+    fn copy_public_key(label: str, public_key_line: str) -> bool;
+
+    /// Presents the OS native share sheet for a public key.
+    fn share_public_key(label: str, role_label: str, fingerprint: str, public_key_line: str) -> bool;
+
+    /// Reports current device biometric capability.
+    fn biometric_state() -> BiometricState;
+}
+
+/// Inert no-op provider for headless or non-interactive contexts.
+pub layer Host.Stub: Host {
+    fn copy_public_key(_label: str, _public_key_line: str) -> bool { true }
+    fn share_public_key(_label: str, _role_label: str, _fingerprint: str, _public_key_line: str) -> bool { true }
+    fn biometric_state() -> BiometricState { .Unavailable }
+}

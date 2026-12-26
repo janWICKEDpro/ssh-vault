@@ -1,0 +1,55 @@
+/// Unit tests for the session sync protocol, packet encoding, and local-only transport layer.
+namespace vault.sync_tests
+
+test "LocalOnly transport keeps operations offline without network access" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.sync.Transport.LocalOnly } {
+        assert vault.sync.Transport.mode() is .LocalOnly
+        let dev = vault.sync.DeviceId.next()?
+        let session = vault.sync.Session {
+            session_id: "",
+            endpoint: "",
+            device_id: dev.clone(),
+            vault_id: "vault-1",
+            expires_at_sec: 0i64,
+        }
+        assert !session.is_active(10i64)
+
+        let raw = std.bytes.of_str("SSHV-mock-ciphertext")
+        let pkt = vault.sync.pack_snapshot("vault-1", 0u64, 1u64, dev, raw.view_of())
+        let unpacked = vault.sync.unpack_snapshot(pkt)?
+        assert unpacked == raw
+
+        let pushed = vault.sync.Transport.push(session, pkt)?
+        assert pushed.mode is .LocalOnly
+        assert pushed.cursor.local_revision == 1u64
+        assert pushed.remote_packet is .None
+
+        let pulled = vault.sync.Transport.pull(session, pushed.cursor)?
+        assert pulled.mode is .LocalOnly
+        assert pulled.cursor.local_revision == 1u64
+    }
+}
+
+test "Session validity and local change tracking behave deterministically" {
+    let session = vault.sync.Session {
+        session_id: "sess_abc123",
+        endpoint: "https://vault.example.internal",
+        device_id: vault.sync.DeviceId { value: "dev-1" },
+        vault_id: "vault-1",
+        expires_at_sec: 2_000i64,
+    }
+    assert session.is_active(1_999i64)
+    assert !session.is_active(2_000i64)
+
+    let local_status = vault.sync.Status {}
+    local_status.record_local_change(3u64)
+    assert local_status.cursor.local_revision == 3u64
+    assert !local_status.pending_local_changes
+
+    let synced_status = vault.sync.Status {
+        mode: .SessionActive,
+        cursor: vault.sync.Cursor { local_revision: 1u64, remote_revision: 1u64, last_synced_at_sec: 100i64 },
+    }
+    synced_status.record_local_change(2u64)
+    assert synced_status.pending_local_changes
+}

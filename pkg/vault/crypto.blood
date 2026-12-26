@@ -1,0 +1,203 @@
+/// Pluggable cryptography service boundary (`vault.Crypto`).
+///
+/// Blood's `std.crypto` is pre-alpha and unaudited. Putting every cryptographic operation behind
+/// `service Crypto` lets development, CLI, and formal verification builds run purely on
+/// `Crypto.Dev`, while production iOS and Android shells can bind audited native providers
+/// (CryptoKit / Secure Enclave, Android Keystore / libsodium) without touching domain code.
+namespace vault
+
+/// Argon2id cost parameters stored in every vault envelope header.
+@derive(Copy, Eq, Show, std.Json)
+pub struct KdfConfig {
+    pub mem_kib: u32,
+    pub iterations: u32,
+    pub parallelism: u32,
+}
+
+/// Hard safety ceiling preventing hostile vault headers from triggering mobile OOM or CPU DoS.
+pub const MAX_KDF_MEM_KIB: u32 = 262_144u32
+pub const MAX_KDF_ITERATIONS: u32 = 16u32
+pub const MAX_KDF_PARALLELISM: u32 = 8u32
+
+/// RFC 9106 memory-constrained recommendation (64 MiB, 3 iterations, 4 lanes), well-suited for
+/// modern iOS and Android devices.
+pub fn KdfConfig.mobile_default() -> KdfConfig {
+    KdfConfig {
+        mem_kib: 65_536u32,
+        iterations: 3u32,
+        parallelism: 4u32,
+    }
+}
+
+/// Low-memory profile strictly for fast deterministic unit and VM property tests.
+pub fn KdfConfig.test_fast() -> KdfConfig {
+    KdfConfig {
+        mem_kib: 64u32,
+        iterations: 1u32,
+        parallelism: 1u32,
+    }
+}
+
+/// Validates KDF parameters against both RFC 9106 minimums and mobile DoS upper bounds.
+pub fn KdfConfig.validate(cfg: KdfConfig) fails { Error } {
+    if cfg.parallelism == 0u32 || cfg.parallelism > MAX_KDF_PARALLELISM {
+        fail Error.new(.UnsafeKdfParams, "KDF parallelism out of allowed mobile bounds")
+    }
+    if cfg.iterations == 0u32 || cfg.iterations > MAX_KDF_ITERATIONS {
+        fail Error.new(.UnsafeKdfParams, "KDF iterations out of allowed mobile bounds")
+    }
+    let min_mem = cfg.parallelism * 8u32
+    if cfg.mem_kib < min_mem || cfg.mem_kib > MAX_KDF_MEM_KIB {
+        fail Error.new(.UnsafeKdfParams, "KDF memory out of allowed mobile bounds")
+    }
+}
+
+/// Open cryptographic service required by all vault keygen, derivation, and encryption flows.
+pub shareable service Crypto {
+    /// Generates a fresh Ed25519 private seed wrapped in a linear [[std.crypto.Secret]] and its
+    /// corresponding 32-byte public key.
+    fn generate_ed25519() -> (std.crypto.Secret<[u8; 32]>, [u8; 32]) fails { Error };
+
+    /// Derives a 32-byte Ed25519 public key from a linear secret seed.
+    fn ed25519_public(seed: std.crypto.Secret<[u8; 32]>) -> [u8; 32];
+
+    /// Derives a 32-byte symmetric master key from a passphrase and 16-byte salt using Argon2id.
+    fn derive_key(
+        passphrase: [u8],
+        salt: [u8; 16],
+        kdf: KdfConfig,
+    ) -> std.crypto.Secret<[u8; 32]> fails { Error };
+
+    /// Encrypts `plaintext` with AEAD ChaCha20-Poly1305 binding `aad`, returning `ciphertext || tag`.
+    fn aead_seal(
+        key: std.crypto.Secret<[u8; 32]>,
+        nonce: [u8; 12],
+        aad: [u8],
+        plaintext: [u8],
+    ) -> Vec<u8> fails { Error };
+
+    /// Verifies and decrypts `sealed` (`ciphertext || tag`) into a linear [[std.crypto.Secret]].
+    fn aead_open(
+        key: std.crypto.Secret<[u8; 32]>,
+        nonce: [u8; 12],
+        aad: [u8],
+        sealed: [u8],
+    ) -> std.crypto.Secret<Vec<u8>> fails { Error };
+
+    /// Returns `n` cryptographically secure random bytes.
+    fn random_bytes(n: u64) -> Vec<u8> fails { Error };
+}
+
+/// Helper copying 32 bytes from a linear `Secret<[u8; 32]>` into a stack buffer for AEAD calls.
+/// Callers MUST wipe `out` via `defer std.mem.volatile_zero(mut out)`.
+priv fn copy_secret_32(secret: std.crypto.Secret<[u8; 32]>, mut out: [u8; 32]) {
+    let raw = std.crypto.Secret.expose_bytes(secret)
+    for i in 0..32u64 {
+        out[i] = raw[i]
+    }
+}
+
+/// Development and test provider backed by Blood `std.crypto` and `std.sys.Random`.
+///
+/// NOTE: `std.crypto` is pre-alpha and unaudited. Swap in a native audited layer for production
+/// mobile releases.
+pub layer Crypto.Dev: Crypto needs { std.sys.Random } {
+    fn generate_ed25519() -> (std.crypto.Secret<[u8; 32]>, [u8; 32]) fails { Error } {
+        let seed = std.crypto.Secret.ed25519_keygen() catch {
+            std.os.Errno { .. } => fail Error.new(.CryptoFailure, "OS random failed during Ed25519 keygen")
+        }
+        let pub_key = std.crypto.Secret.ed25519_public(seed)
+        (move seed, pub_key)
+    }
+
+    fn ed25519_public(seed: std.crypto.Secret<[u8; 32]>) -> [u8; 32] {
+        std.crypto.Secret.ed25519_public(seed)
+    }
+
+    fn derive_key(
+        passphrase: [u8],
+        salt: [u8; 16],
+        kdf: KdfConfig,
+    ) -> std.crypto.Secret<[u8; 32]> fails { Error } {
+        if passphrase.len() == 0u64 {
+            fail Error.new(.EmptyPassphrase, "vault passphrase cannot be empty")
+        }
+        kdf.validate()?
+        let raw_key: [u8; 32] = [0u8; 32]
+        errdefer std.mem.volatile_zero(mut raw_key)
+        std.crypto.argon2id_into(
+            passphrase,
+            salt[0..16],
+            kdf.mem_kib,
+            kdf.iterations,
+            kdf.parallelism,
+            mut raw_key,
+        ) catch {
+            _ => fail Error.new(.CryptoFailure, "Argon2id key derivation failed")
+        }
+        std.crypto.Secret.from_mut<[u8; 32]>(mut raw_key)
+    }
+
+    fn aead_seal(
+        key: std.crypto.Secret<[u8; 32]>,
+        nonce: [u8; 12],
+        aad: [u8],
+        plaintext: [u8],
+    ) -> Vec<u8> fails { Error } {
+        let k: [u8; 32] = [0u8; 32]
+        defer std.mem.volatile_zero(mut k)
+        copy_secret_32(key, mut k)
+        let out = std.bytes.Bytes.with_capacity(plaintext.len() + 16u64)
+        std.crypto.chacha20_poly1305_seal(k, nonce, aad, plaintext, mut out) catch {
+            _ => fail Error.new(.CryptoFailure, "AEAD encryption failed")
+        }
+        std.bytes.Bytes.into_vec(move out)
+    }
+
+    fn aead_open(
+        key: std.crypto.Secret<[u8; 32]>,
+        nonce: [u8; 12],
+        aad: [u8],
+        sealed: [u8],
+    ) -> std.crypto.Secret<Vec<u8>> fails { Error } {
+        let k: [u8; 32] = [0u8; 32]
+        defer std.mem.volatile_zero(mut k)
+        copy_secret_32(key, mut k)
+        let cap = if sealed.len() >= 16u64 { sealed.len() - 16u64 } else { 0u64 }
+        let out = std.bytes.Bytes.with_capacity(cap)
+        std.crypto.chacha20_poly1305_open(k, nonce, aad, sealed, mut out) catch {
+            std.crypto.AeadOpenError.BadTag => fail Error.new(.AuthenticationFailed, "wrong passphrase or corrupted vault")
+            std.crypto.AeadOpenError.InputTooLong => fail Error.new(.InvalidFormat, "ciphertext exceeds AEAD limit")
+        }
+        let vec = std.bytes.Bytes.into_vec(move out)
+        std.crypto.Secret.from_mut<Vec<u8>>(mut vec)
+    }
+
+    fn random_bytes(n: u64) -> Vec<u8> fails { Error } {
+        std.sys.Random.bytes(n) catch {
+            std.os.Errno { .. } => fail Error.new(.CryptoFailure, "OS random failed")
+        }
+    }
+}
+
+/// Fills a 16-byte salt from [[Crypto.random_bytes]].
+pub fn random_salt() -> [u8; 16] needs { Crypto } fails { Error } {
+    let raw = Crypto.random_bytes(16u64)?
+    if raw.len() != 16u64 {
+        fail Error.new(.CryptoFailure, "short random salt")
+    }
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = raw[i] }
+    out
+}
+
+/// Fills a 12-byte AEAD nonce from [[Crypto.random_bytes]].
+pub fn random_nonce() -> [u8; 12] needs { Crypto } fails { Error } {
+    let raw = Crypto.random_bytes(12u64)?
+    if raw.len() != 12u64 {
+        fail Error.new(.CryptoFailure, "short random nonce")
+    }
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { out[i] = raw[i] }
+    out
+}

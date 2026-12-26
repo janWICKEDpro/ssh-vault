@@ -1,0 +1,100 @@
+/// Encrypted vault persistence service (`vault.store.Store`) with durable atomic local file
+/// storage and an in-memory layer for tests.
+namespace vault.store
+
+/// Coarse failure classification for [[Error]].
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    NotFound,
+    Io,
+    InvalidPath,
+}
+
+/// Recoverable storage error returned by [[Store]] operations.
+@derive(Eq)
+pub struct Error {
+    pub kind: Error.Kind,
+    pub path: str,
+    pub detail: str,
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) {
+        out.push("${e.kind} (${e.path}): ${e.detail}")
+    }
+}
+
+/// Open storage interface for reading and atomically replacing encrypted vault blobs.
+pub shareable service Store {
+    /// Reads the raw encrypted vault envelope bytes stored at `location`.
+    fn read_envelope(location: str) -> Vec<u8> fails { Error };
+
+    /// Durably writes `envelope` to `location` (creating parent directories when needed).
+    fn write_envelope(location: str, envelope: Vec<u8>) fails { Error };
+
+    /// Reports whether an encrypted vault exists at `location`.
+    fn exists(location: str) -> bool fails { Error };
+
+    /// Removes the vault file at `location`.
+    fn remove(location: str) fails { Error };
+}
+
+/// Durable local filesystem provider over `std.sys.Fs`.
+///
+/// `std.sys.Fs.write` writes a sibling temporary file with mode `0600`, fsyncs file data,
+/// atomically renames it over `location`, and syncs the parent directory.
+pub layer Store.LocalFile: Store needs { std.sys.Fs } {
+    fn read_envelope(location: str) -> Vec<u8> fails { Error } {
+        if location.trim().is_empty() {
+            fail Error { kind: .InvalidPath, path: location.clone(), detail: "vault path is empty" }
+        }
+        std.sys.Fs.read(location) catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .NotFound {
+                    fail Error { kind: .NotFound, path, detail: "vault file does not exist" }
+                }
+                fail Error { kind: .Io, path, detail: kind.message() }
+            }
+        }
+    }
+
+    fn write_envelope(location: str, envelope: Vec<u8>) fails { Error } {
+        if location.trim().is_empty() {
+            fail Error { kind: .InvalidPath, path: location.clone(), detail: "vault path is empty" }
+        }
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(location)?)
+        } catch {
+            NotFound {} => .None
+        }
+        if parent_opt is .Some(dir) && !dir.is_empty() && dir != "." {
+            std.sys.Fs.make_dir_all(dir) catch {
+                std.sys.IoError { kind, path } => fail Error { kind: .Io, path, detail: kind.message() }
+            }
+        }
+        std.sys.Fs.write(location, envelope) catch {
+            std.sys.IoError { kind, path } => fail Error { kind: .Io, path, detail: kind.message() }
+        }
+    }
+
+    fn exists(location: str) -> bool fails { Error } {
+        if location.trim().is_empty() { return false }
+        std.sys.Fs.exists(location) catch {
+            std.sys.IoError { kind, path } => fail Error { kind: .Io, path, detail: kind.message() }
+        }
+    }
+
+    fn remove(location: str) fails { Error } {
+        if location.trim().is_empty() {
+            fail Error { kind: .InvalidPath, path: location.clone(), detail: "vault path is empty" }
+        }
+        std.sys.Fs.remove(location) catch {
+            std.sys.IoError { kind, path } => {
+                if kind is .NotFound {
+                    fail Error { kind: .NotFound, path, detail: "vault file does not exist" }
+                }
+                fail Error { kind: .Io, path, detail: kind.message() }
+            }
+        }
+    }
+}

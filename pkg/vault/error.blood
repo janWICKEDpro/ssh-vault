@@ -1,0 +1,39 @@
+/// Typed recoverable failures across the `vault` domain, OpenSSH wire codecs, and encrypted
+/// vault envelopes.
+namespace vault
+
+/// Coarse failure classification for [[Error]].
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    EmptyLabel,
+    InvalidRole,
+    InvalidComment,
+    EmptyPassphrase,
+    DuplicateKey,
+    KeyNotFound,
+    VaultLocked,
+    InvalidFormat,
+    UnsupportedVersion,
+    UnsupportedAlgorithm,
+    UnsafeKdfParams,
+    AuthenticationFailed,
+    CryptoFailure,
+}
+
+/// Recoverable domain or cryptographic failure carrying a stable [[Error.Kind]] and detail.
+@derive(Eq)
+pub struct Error {
+    pub kind: Error.Kind,
+    pub detail: str,
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) {
+        out.push("${e.kind}: ${e.detail}")
+    }
+}
+
+/// Constructs an [[Error]] with `kind` and human-readable `detail`.
+pub fn Error.new(kind: Error.Kind, detail: str) -> Error {
+    Error { kind, detail: detail.clone() }
+}

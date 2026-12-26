@@ -1,0 +1,183 @@
+/// Session-based vault sync types and open [[Transport]] service.
+namespace vault.sync
+
+/// Coarse failure classification for [[Error]].
+@derive(Copy, Eq, Show)
+pub enum Error.Kind {
+    Offline,
+    SessionExpired,
+    Unauthorized,
+    Conflict,
+    InvalidEnvelope,
+}
+
+/// Recoverable sync failure.
+@derive(Eq)
+pub struct Error {
+    pub kind: Error.Kind,
+    pub detail: str,
+}
+
+impl std.Show for Error {
+    fn show(e: Error, mut out: str) {
+        out.push("${e.kind}: ${e.detail}")
+    }
+}
+
+/// Stable identifier representing one enrolled phone or desktop device.
+@derive(Eq, Hash, Show, std.Json)
+pub struct DeviceId {
+    pub value: str,
+}
+
+/// Mints a new UUIDv7 [[DeviceId]].
+pub fn DeviceId.next() -> DeviceId needs { std.sys.Random, std.sys.Clock } fails { vault.Error } {
+    let id = vault.KeyId.next()?
+    DeviceId { value: id.value }
+}
+
+/// Operating mode and connection state surfaced in the mobile UI header.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Mode {
+    /// Device-only encrypted storage (no remote backend configured yet).
+    LocalOnly,
+    /// Authenticated sync session connected to a remote vault server.
+    SessionActive,
+    /// Remote vault configured, waiting to reconnect or re-authenticate.
+    SessionPaused,
+    /// Local and remote revisions diverged and need explicit resolution.
+    ConflictPending,
+}
+
+/// Short human label rendered in UI status pills and CLI status output.
+pub fn Mode.label(mode: Mode) -> str {
+    match mode {
+        .LocalOnly => "Local device",
+        .SessionActive => "Synced",
+        .SessionPaused => "Sync paused",
+        .ConflictPending => "Sync conflict",
+    }
+}
+
+/// Monotonic checkpoint tracking the last mutually acknowledged vault revision.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Cursor {
+    pub local_revision: u64 = 0u64,
+    pub remote_revision: u64 = 0u64,
+    pub last_synced_at_sec: i64 = 0i64,
+}
+
+/// Authenticated remote sync session descriptor (opaque server session id + expiry).
+@derive(Eq, std.Json)
+pub struct Session {
+    pub session_id: str,
+    pub endpoint: str,
+    pub device_id: DeviceId,
+    pub vault_id: str,
+    pub expires_at_sec: i64,
+}
+
+/// Whether `session` is still valid at `now_sec`.
+pub fn Session.is_active(session: Session, now_sec: i64) -> bool {
+    !session.session_id.is_empty() && now_sec < session.expires_at_sec
+}
+
+/// Encrypted vault snapshot envelope exchanged over a sync session.
+/// The remote server only ever sees authenticated ciphertext bytes, never plaintext private keys.
+@derive(Eq, std.Json)
+pub struct SnapshotPacket {
+    pub vault_id: str,
+    pub base_revision: u64,
+    pub next_revision: u64,
+    pub device_id: DeviceId,
+    /// Complete binary `SSHV` vault envelope encoded as standard base64.
+    pub encrypted_envelope_b64: str,
+}
+
+/// Outcome returned by [[Transport.push]] and [[Transport.pull]].
+@derive(Eq, std.Json)
+pub struct Outcome {
+    pub mode: Mode,
+    pub cursor: Cursor,
+    pub remote_packet: Option<SnapshotPacket> = .None,
+}
+
+/// Open sync transport service.
+///
+/// The mobile app currently wires [[Transport.LocalOnly]]. When the remote vault backend is
+/// added, a dedicated HTTP/QUIC transport package will implement this exact service.
+pub shareable service Transport {
+    /// Reports the active sync mode without performing network I/O.
+    fn mode() -> Mode;
+
+    /// Pushes an encrypted local snapshot packet under `session` using optimistic concurrency on
+    /// `packet.base_revision`.
+    fn push(session: Session, packet: SnapshotPacket) -> Outcome fails { Error };
+
+    /// Pulls a newer encrypted snapshot packet if the remote revision is ahead of `cursor`.
+    fn pull(session: Session, cursor: Cursor) -> Outcome fails { Error };
+}
+
+/// Current device-only layer: keeps all mutations local and never opens network sockets.
+pub layer Transport.LocalOnly: Transport {
+    fn mode() -> Mode { .LocalOnly }
+
+    fn push(_session: Session, packet: SnapshotPacket) -> Outcome fails { Error } {
+        Outcome {
+            mode: .LocalOnly,
+            cursor: Cursor {
+                local_revision: packet.next_revision,
+                remote_revision: 0u64,
+                last_synced_at_sec: 0i64,
+            },
+            remote_packet: .None,
+        }
+    }
+
+    fn pull(_session: Session, cursor: Cursor) -> Outcome fails { Error } {
+        Outcome {
+            mode: .LocalOnly,
+            cursor,
+            remote_packet: .None,
+        }
+    }
+}
+
+/// Pure status summary embedded in UI state and CLI output.
+@derive(Eq, std.Json)
+pub struct Status {
+    pub mode: Mode = .LocalOnly,
+    pub cursor: Cursor = Cursor {},
+    pub pending_local_changes: bool = false,
+}
+
+/// Records a local mutation against `status`, advancing `cursor.local_revision`.
+pub fn Status.record_local_change(mut status: Status, next_revision: u64) {
+    status.cursor.local_revision = next_revision
+    status.pending_local_changes = !(status.mode is .LocalOnly) && next_revision > status.cursor.remote_revision
+}
+
+/// Packages a sealed binary `SSHV` envelope into a [[SnapshotPacket]] for sync transport.
+pub fn pack_snapshot(
+    vault_id: str,
+    base_revision: u64,
+    next_revision: u64,
+    device_id: DeviceId,
+    envelope: [u8],
+) -> SnapshotPacket {
+    SnapshotPacket {
+        vault_id: vault_id.clone(),
+        base_revision,
+        next_revision,
+        device_id,
+        encrypted_envelope_b64: std.enc.base64_str(envelope, .Standard),
+    }
+}
+
+/// Decodes the raw binary `SSHV` envelope carried inside `packet`.
+pub fn unpack_snapshot(packet: SnapshotPacket) -> Vec<u8> fails { Error } {
+    let raw = std.bytes.of_str(packet.encrypted_envelope_b64)
+    std.enc.base64_decode_vec(raw.view_of(), .Standard) catch {
+        std.Malformed { .. } => fail Error { kind: .InvalidEnvelope, detail: "corrupted base64 sync packet" }
+    }
+}

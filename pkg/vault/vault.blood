@@ -1,0 +1,228 @@
+/// High-level vault operations: generating Ed25519 keys sealed per-key inside an encrypted
+/// vault, assigning roles, querying keys, and transiently decrypting private keys into linear
+/// `std.crypto.Secret` buffers.
+namespace vault
+
+/// Builds canonical AAD binding a per-key encrypted box to the vault id, key id, and algorithm.
+/// Including these fields prevents key-swapping or cross-vault ciphertext transplant attacks.
+priv fn key_box_aad(vault_id: str, key_id: KeyId, alg: Algorithm) -> Vec<u8> {
+    std.bytes.of_str("ssh-vault:keybox:v1:${vault_id}:${key_id.value}:${alg.wire_name()}")
+}
+
+/// Parameters for generating a new SSH key inside the vault.
+pub struct GenerateOptions {
+    pub label: str,
+    pub role: Role,
+    pub comment: str = "",
+    pub algorithm: Algorithm = .Ed25519,
+}
+
+/// Generates a new SSH key pair, seals its private seed under a key derived from `passphrase`
+/// and `header.salt`, appends the new [[KeyRecord]] to `doc`, and increments `doc.revision`.
+pub fn generate_key(
+    mut doc: Document,
+    passphrase: [u8],
+    header: EnvelopeHeader,
+    options: GenerateOptions,
+) -> KeyRecord needs { Crypto, std.sys.Random, std.sys.Clock } fails { Error } {
+    let label = validate_label(options.label)?
+    let comment = validate_comment(options.comment)?
+    let effective_comment = if comment.is_empty() {
+        "${label}@ssh-vault"
+    } else {
+        comment
+    }
+
+    let id = KeyId.next()?
+    let now_sec = std.time.wall_ns() / 1_000_000_000i64
+
+    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
+    defer std.crypto.Secret.wipe(move master)
+
+    let (seed, pub_key) = Crypto.generate_ed25519()?
+    defer std.crypto.Secret.wipe(move seed)
+
+    let box_nonce = random_nonce()?
+    let aad = key_box_aad(doc.vault_id, id, options.algorithm)
+    let seed_bytes = std.crypto.Secret.expose_bytes(seed)
+    let sealed_ct = Crypto.aead_seal(master, box_nonce, aad.view_of(), seed_bytes)?
+
+    let public_key_b64 = std.enc.base64_str(pub_key[0..32], .Standard)
+    let public_key_line = format_ed25519_public_line(pub_key, effective_comment)?
+    let fingerprint = ed25519_fingerprint(pub_key)
+
+    let record = KeyRecord {
+        id,
+        label,
+        role: options.role.clone(),
+        algorithm: options.algorithm,
+        comment: effective_comment,
+        public_key_b64,
+        public_key_line,
+        fingerprint,
+        created_at_sec: now_sec,
+        updated_at_sec: now_sec,
+        revision: 1u64,
+        sealed_private: SealedKeyBox {
+            nonce_b64: std.enc.base64_str(box_nonce[0..12], .StandardNoPad),
+            ciphertext_b64: std.enc.base64_str(sealed_ct.view_of(), .Standard),
+        },
+    }
+
+    doc.keys.push(record.clone())
+    doc.revision = doc.revision + 1u64
+    doc.updated_at_sec = now_sec
+    record
+}
+
+/// Reassigns the [[Role]] of the key matching `id`, updating its timestamp and vault revision.
+pub fn assign_role(
+    mut doc: Document,
+    id: KeyId,
+    role: Role,
+) -> KeyRecord needs { std.sys.Clock } fails { Error } {
+    let now_sec = std.time.wall_ns() / 1_000_000_000i64
+    for i in 0..doc.keys.len() {
+        if doc.keys[i].id == id {
+            doc.keys[i].role = role.clone()
+            doc.keys[i].updated_at_sec = now_sec
+            doc.keys[i].revision = doc.keys[i].revision + 1u64
+            doc.revision = doc.revision + 1u64
+            doc.updated_at_sec = now_sec
+            return doc.keys[i].clone()
+        }
+    }
+    fail Error.new(.KeyNotFound, "no key matches id ${id.value}")
+}
+
+/// Renames the display label of the key matching `id`.
+pub fn rename_key(
+    mut doc: Document,
+    id: KeyId,
+    new_label: str,
+) -> KeyRecord needs { std.sys.Clock } fails { Error } {
+    let clean = validate_label(new_label)?
+    let now_sec = std.time.wall_ns() / 1_000_000_000i64
+    for i in 0..doc.keys.len() {
+        if doc.keys[i].id == id {
+            doc.keys[i].label = clean
+            doc.keys[i].updated_at_sec = now_sec
+            doc.keys[i].revision = doc.keys[i].revision + 1u64
+            doc.revision = doc.revision + 1u64
+            doc.updated_at_sec = now_sec
+            return doc.keys[i].clone()
+        }
+    }
+    fail Error.new(.KeyNotFound, "no key matches id ${id.value}")
+}
+
+/// Removes the key matching `id` from `doc` and returns the removed record.
+pub fn remove_key(
+    mut doc: Document,
+    id: KeyId,
+) -> KeyRecord needs { std.sys.Clock } fails { Error } {
+    let now_sec = std.time.wall_ns() / 1_000_000_000i64
+    for i in 0..doc.keys.len() {
+        if doc.keys[i].id == id {
+            let removed = doc.keys.remove(i) catch {
+                NotFound {} => fail Error.new(.KeyNotFound, "no key matches id ${id.value}")
+            }
+            doc.revision = doc.revision + 1u64
+            doc.updated_at_sec = now_sec
+            return removed
+        }
+    }
+    fail Error.new(.KeyNotFound, "no key matches id ${id.value}")
+}
+
+/// Looks up a key record by exact `id` or unique prefix (useful for CLI ergonomics).
+pub fn find_key(doc: Document, query: str) -> KeyRecord fails { Error } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        fail Error.new(.KeyNotFound, "empty key lookup query")
+    }
+    let found: Option<KeyRecord> = .None
+    for k in doc.keys {
+        if k.id.value == trimmed || k.label == trimmed {
+            return k.clone()
+        }
+        if k.id.value.starts_with(trimmed) {
+            if found is .Some(_) {
+                fail Error.new(.DuplicateKey, "ambiguous key prefix ${trimmed}")
+            }
+            found = .Some(k.clone())
+        }
+    }
+    match found {
+        .Some(k) => k,
+        .None => fail Error.new(.KeyNotFound, "no key matches ${trimmed}"),
+    }
+}
+
+/// Returns every key in `doc` assigned to `role`, preserving insertion order.
+pub fn keys_for_role(doc: Document, role: Role) -> Vec<KeyRecord> {
+    [k.clone() for k in doc.keys if k.role == role]
+}
+
+/// Transiently decrypts a key's 32-byte Ed25519 private seed into a linear [[std.crypto.Secret]]
+/// and verifies that the derived public key matches the stored public metadata.
+pub fn unseal_private_seed(
+    doc: Document,
+    record: KeyRecord,
+    passphrase: [u8],
+    header: EnvelopeHeader,
+) -> std.crypto.Secret<[u8; 32]> needs { Crypto } fails { Error } {
+    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
+    defer std.crypto.Secret.wipe(move master)
+
+    let nonce_str = std.bytes.of_str(record.sealed_private.nonce_b64)
+    let nonce_raw = std.enc.base64_decode_vec(nonce_str.view_of(), .StandardNoPad) catch {
+        std.Malformed { .. } => fail Error.new(.InvalidFormat, "corrupted key box nonce")
+    }
+    if nonce_raw.len() != 12u64 {
+        fail Error.new(.InvalidFormat, "invalid key box nonce length")
+    }
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { nonce[i] = nonce_raw[i] }
+
+    let ct_str = std.bytes.of_str(record.sealed_private.ciphertext_b64)
+    let ct = std.enc.base64_decode_vec(ct_str.view_of(), .Standard) catch {
+        std.Malformed { .. } => fail Error.new(.InvalidFormat, "corrupted key box ciphertext")
+    }
+
+    let aad = key_box_aad(doc.vault_id, record.id, record.algorithm)
+    let plain_vec = Crypto.aead_open(master, nonce, aad.view_of(), ct.view_of())?
+    defer std.crypto.Secret.wipe(move plain_vec)
+
+    let seed_buf: [u8; 32] = [0u8; 32]
+    errdefer std.mem.volatile_zero(mut seed_buf)
+    let plain_raw = std.crypto.Secret.expose_bytes(plain_vec)
+    if plain_raw.len() != 32u64 {
+        fail Error.new(.InvalidFormat, "decrypted Ed25519 seed has unexpected length")
+    }
+    for i in 0..32u64 { seed_buf[i] = plain_raw[i] }
+
+    let seed = std.crypto.Secret.from_mut<[u8; 32]>(mut seed_buf)
+    let derived_pub = Crypto.ed25519_public(seed)
+    let derived_b64 = std.enc.base64_str(derived_pub[0..32], .Standard)
+    if derived_b64 != record.public_key_b64 {
+        std.crypto.Secret.wipe(move seed)
+        fail Error.new(.AuthenticationFailed, "decrypted private key does not match public key")
+    }
+    move seed
+}
+
+/// Exports a single key as an `openssh-key-v1` PEM block wrapped in a linear [[std.crypto.Secret]].
+pub fn export_openssh_private_pem(
+    doc: Document,
+    record: KeyRecord,
+    passphrase: [u8],
+    header: EnvelopeHeader,
+) -> std.crypto.Secret<Vec<u8>> needs { Crypto } fails { Error } {
+    let seed = unseal_private_seed(doc, record, passphrase, header)?
+    defer std.crypto.Secret.wipe(move seed)
+    let pub_key = Crypto.ed25519_public(seed)
+    let check_bytes = Crypto.random_bytes(4u64)?
+    let check_int = std.bytes.load_u32_be(check_bytes.view_of(), 0u64)
+    encode_openssh_private_pem(seed, pub_key, record.comment, check_int)?
+}

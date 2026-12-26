@@ -1,0 +1,14 @@
+/// Local vault persistence boundary (`namespace vault.store`): atomic file storage over
+/// `std.sys.Fs` plus an in-memory layer for deterministic tests. Zero ambient capabilities.
+Package {
+    name: "vault.store"
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Random]
+    deps: [
+        Dep { name: "vault" },
+    ]
+    batches: [
+        Batch { name: "vault.store", include: ["pkg/vault/store/*.blood"], exclude: ["pkg/vault/store/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vault/store/*.blood"] }
+    ]
+}

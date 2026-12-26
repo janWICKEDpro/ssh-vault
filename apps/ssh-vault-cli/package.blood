@@ -1,0 +1,17 @@
+/// Local CLI and desktop developer harness (`ssh-vault-cli`) exercising the exact same
+/// `vault`, `vault.store`, and `vault.sync` packages used by the iOS and Android apps.
+Package {
+    name: "ssh-vault-cli"
+    entry: "ssh_vault_cli.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "vault" },
+        Dep { name: "vault.store" },
+        Dep { name: "vault.sync" },
+    ]
+    batches: [
+        Batch { name: "ssh-vault-cli", include: ["apps/ssh-vault-cli/*.blood"], exclude: ["apps/ssh-vault-cli/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/ssh-vault-cli/*.blood"] }
+    ]
+}

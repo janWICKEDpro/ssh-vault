@@ -1,0 +1,203 @@
+/// Domain types for SSH keys, assigned roles, encrypted private key boxes, and vault documents.
+namespace vault
+
+/// Supported SSH key algorithms. Starts with Ed25519; additional algorithms extend this enum
+/// cleanly without changing vault envelope framing.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Algorithm {
+    Ed25519,
+}
+
+/// OpenSSH wire identifier for `alg` (for example, `"ssh-ed25519"`).
+pub fn Algorithm.wire_name(alg: Algorithm) -> str {
+    match alg {
+        .Ed25519 => "ssh-ed25519",
+    }
+}
+
+/// Short UI label for `alg`.
+pub fn Algorithm.display_name(alg: Algorithm) -> str {
+    match alg {
+        .Ed25519 => "Ed25519",
+    }
+}
+
+/// Purpose assigned to an SSH key at generation time (and reassignable later).
+@derive(Eq, Hash, Show, std.Json)
+pub enum Role {
+    Personal,
+    Work,
+    Production,
+    Staging,
+    Deploy,
+    Signing,
+    Custom { name: str },
+}
+
+/// Built-in preset roles offered directly in the mobile key generator.
+pub fn Role.presets() -> Vec<Role> {
+    [.Personal, .Work, .Production, .Staging, .Deploy, .Signing]
+}
+
+/// Human-readable label shown on key cards and detail views.
+pub fn Role.label(role: Role) -> str {
+    match role {
+        .Personal => "Personal",
+        .Work => "Work",
+        .Production => "Production",
+        .Staging => "Staging",
+        .Deploy => "Deploy",
+        .Signing => "Signing",
+        .Custom { name } => name.clone(),
+    }
+}
+
+/// Canonical lowercase slug used in CLI flags, AAD binding, and filtering.
+pub fn Role.slug(role: Role) -> str {
+    match role {
+        .Personal => "personal",
+        .Work => "work",
+        .Production => "production",
+        .Staging => "staging",
+        .Deploy => "deploy",
+        .Signing => "signing",
+        .Custom { name } => name.trim(),
+    }
+}
+
+/// Parses a role name or custom role label. Rejects blank strings and control characters.
+pub fn Role.from_str(raw: str) -> Role fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail Error.new(.InvalidRole, "role cannot be empty")
+    }
+    if trimmed.len() > 48u64 {
+        fail Error.new(.InvalidRole, "role cannot exceed 48 bytes")
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            fail Error.new(.InvalidRole, "role contains control characters")
+        }
+    }
+    if trimmed == "personal" || trimmed == "Personal" { return .Personal }
+    if trimmed == "work" || trimmed == "Work" { return .Work }
+    if trimmed == "production" || trimmed == "Production" || trimmed == "prod" { return .Production }
+    if trimmed == "staging" || trimmed == "Staging" { return .Staging }
+    if trimmed == "deploy" || trimmed == "Deploy" { return .Deploy }
+    if trimmed == "signing" || trimmed == "Signing" { return .Signing }
+    .Custom { name: trimmed }
+}
+
+/// Stable UUIDv7-backed identifier for a key inside the vault.
+@derive(Eq, Hash, Show, std.Json)
+pub struct KeyId {
+    pub value: str,
+}
+
+/// Constructs a validated [[KeyId]] from a canonical UUID string.
+pub fn KeyId.from_str(raw: str) -> KeyId fails { Error } {
+    let parsed = std.Uuid.parse(raw) catch {
+        std.Malformed { .. } => fail Error.new(.InvalidFormat, "invalid key id")
+    }
+    KeyId { value: parsed.text() }
+}
+
+/// Mints a time-ordered UUIDv7 [[KeyId]].
+pub fn KeyId.next() -> KeyId needs { std.sys.Random, std.sys.Clock } fails { Error } {
+    let id = std.Uuid.v7() catch {
+        std.os.Errno { .. } => fail Error.new(.CryptoFailure, "failed to read OS entropy for key id")
+    }
+    KeyId { value: id.text() }
+}
+
+/// Validates a user-facing key label (non-empty, max 64 bytes, printable UTF-8).
+pub fn validate_label(raw: str) -> str fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        fail Error.new(.EmptyLabel, "key label cannot be empty")
+    }
+    if trimmed.len() > 64u64 {
+        fail Error.new(.EmptyLabel, "key label cannot exceed 64 bytes")
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            fail Error.new(.EmptyLabel, "key label contains control characters")
+        }
+    }
+    trimmed
+}
+
+/// Validates an OpenSSH public key comment (optional, single line, max 128 bytes).
+pub fn validate_comment(raw: str) -> str fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.len() > 128u64 {
+        fail Error.new(.InvalidComment, "comment cannot exceed 128 bytes")
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 {
+            fail Error.new(.InvalidComment, "comment contains control characters")
+        }
+    }
+    trimmed
+}
+
+/// Per-key AEAD sealed box holding the private key seed encrypted under the vault's master key.
+/// Private keys stay encrypted in memory even while the vault list is open; a seed is decrypted
+/// transiently into a linear `std.crypto.Secret` only when signing or exporting.
+@derive(Eq, std.Json)
+pub struct SealedKeyBox {
+    /// 12-byte ChaCha20-Poly1305 nonce encoded as standard base64 without padding.
+    pub nonce_b64: str,
+    /// Ciphertext + 16-byte Poly1305 authentication tag encoded as standard base64.
+    pub ciphertext_b64: str,
+}
+
+/// Public metadata and per-key encrypted private box stored inside a vault document.
+@derive(Eq, std.Json)
+pub struct KeyRecord {
+    pub id: KeyId,
+    pub label: str,
+    pub role: Role,
+    pub algorithm: Algorithm = .Ed25519,
+    pub comment: str = "",
+    /// Raw 32-byte Ed25519 public key encoded as base64.
+    pub public_key_b64: str,
+    /// OpenSSH `authorized_keys` line (`ssh-ed25519 AAAA... comment`).
+    pub public_key_line: str,
+    /// OpenSSH SHA-256 fingerprint (`SHA256:...`).
+    pub fingerprint: str,
+    /// UTC wall-clock creation time in Unix seconds.
+    pub created_at_sec: i64,
+    /// UTC wall-clock last modification time in Unix seconds.
+    pub updated_at_sec: i64,
+    /// Monotonic local revision incremented on every mutation for future session sync.
+    pub revision: u64 = 1u64,
+    /// Encrypted private key seed (never decrypted just to display keys or share public keys).
+    pub sealed_private: SealedKeyBox,
+}
+
+/// Plaintext-metadata vault document encrypted as a whole inside the outer vault envelope.
+/// All private key seeds remain additionally sealed per-key with AAD binding key id and algorithm.
+@derive(Eq, std.Json)
+pub struct Document {
+    pub schema_version: u32 = 1u32,
+    pub vault_id: str,
+    pub revision: u64 = 0u64,
+    pub updated_at_sec: i64 = 0i64,
+    pub keys: Vec<KeyRecord> = [],
+}
+
+/// Constructs an empty vault [[Document]] stamped with a fresh UUIDv7 vault identifier.
+pub fn Document.empty(now_sec: i64) -> Document needs { std.sys.Random, std.sys.Clock } fails { Error } {
+    let id = KeyId.next()?
+    Document {
+        schema_version: 1u32,
+        vault_id: id.value,
+        revision: 0u64,
+        updated_at_sec: now_sec,
+        keys: [],
+    }
+}

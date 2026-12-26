@@ -1,0 +1,53 @@
+/// CLI parsing and end-to-end command tests running entirely in memory (`MemFs` + `Stdio.Capture`).
+namespace ssh_vault_cli_tests
+
+test "CLI runs init, generate, list, pubkey, role, and status end to end" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Fixed,
+        std.sys.Random.Live,
+        vault.Crypto.Dev,
+        vault.store.Store.LocalFile,
+        vault.sync.Transport.LocalOnly,
+    } {
+        let init_cmd = cli.parse<ssh_vault_cli.Command>([
+            "init", "--vault", "/mem/test.vault", "--passphrase", "vault-pass", "--fast-kdf",
+        ])?
+        ssh_vault_cli.run_command(move init_cmd)?
+
+        let gen_cmd = cli.parse<ssh_vault_cli.Command>([
+            "generate", "--vault", "/mem/test.vault", "--passphrase", "vault-pass",
+            "--label", "homelab", "--role", "work", "--comment", "jan@homelab",
+        ])?
+        ssh_vault_cli.run_command(move gen_cmd)?
+
+        let list_cmd = cli.parse<ssh_vault_cli.Command>([
+            "list", "--vault", "/mem/test.vault", "--passphrase", "vault-pass", "--role", "work",
+        ])?
+        ssh_vault_cli.run_command(move list_cmd)?
+
+        let pub_cmd = cli.parse<ssh_vault_cli.Command>([
+            "pubkey", "--vault", "/mem/test.vault", "--passphrase", "vault-pass", "homelab",
+        ])?
+        ssh_vault_cli.run_command(move pub_cmd)?
+
+        let role_cmd = cli.parse<ssh_vault_cli.Command>([
+            "role", "--vault", "/mem/test.vault", "--passphrase", "vault-pass", "homelab", "--role", "deploy",
+        ])?
+        ssh_vault_cli.run_command(move role_cmd)?
+
+        let status_cmd = cli.parse<ssh_vault_cli.Command>([
+            "status", "--vault", "/mem/test.vault", "--passphrase", "vault-pass",
+        ])?
+        ssh_vault_cli.run_command(move status_cmd)?
+
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Initialized vault")
+        assert out.contains("Generated homelab [Work]")
+        assert out.contains("ssh-ed25519 ")
+        assert out.contains("jan@homelab")
+        assert out.contains("Updated homelab role to Deploy")
+        assert out.contains("Sync: Local device")
+    }
+}

@@ -1,0 +1,34 @@
+/// Tests for the iOS C ABI surface lifecycle, snapshot persistence, and platform action draining.
+namespace ssh_vault_ios_tests
+
+test "iOS session handle opens, loads encrypted vault, snapshots safely, and closes cleanly" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let empty: [u8; 0] = []
+        let h = ssh_vault_ios.blood_ios_open(empty)
+        assert h != 0u64
+
+        // Build a real encrypted vault envelope and load it across the C ABI boundary.
+        let doc = vault.Document.empty(1_700_000_000i64)?
+        let pass = std.bytes.of_str("ios-test-pass")
+        let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        assert ssh_vault_ios.blood_vault_load_envelope(h, env.view_of())
+
+        // Query snapshot size with empty slice, then copy into exact buffer.
+        let zero_buf: [u8; 0] = []
+        let need = ssh_vault_ios.blood_ios_snapshot(h, mut zero_buf)
+        assert need > 0u64
+        let snap: Vec<u8> = Vec.filled(need, 0u8)
+        let slice = snap.items.slice_mut(0u64, need)
+        assert ssh_vault_ios.blood_ios_snapshot(h, mut slice) == need
+
+        // No actions queued yet.
+        assert ssh_vault_ios.blood_vault_poll_action(h, mut zero_buf) == 0u64
+
+        // Re-open from snapshot on a second handle and close both.
+        let h2 = ssh_vault_ios.blood_ios_open(snap.view_of())
+        assert h2 != 0u64 && h2 != h
+        assert ssh_vault_ios.blood_ios_close(h)
+        assert !ssh_vault_ios.blood_ios_close(h)
+        assert ssh_vault_ios.blood_ios_close(h2)
+    }
+}

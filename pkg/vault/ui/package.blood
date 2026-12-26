@@ -1,0 +1,25 @@
+/// Pure shared mobile UI (`namespace vault.ui`) over Blood's GPU `ui` toolkit.
+///
+/// Renders identically on iOS (Metal) and Android (Vulkan), and runs headlessly in unit tests
+/// via `ui.FakeShell` and `ui.OutlineText`. Holds zero OS/network/filesystem capabilities.
+Package {
+    name: "vault.ui"
+    caps: []
+    test_caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "vault" },
+        Dep { name: "vault.sync" },
+        Dep { name: "vault.platform" },
+        Dep {
+            name: "ui"
+            source: .Blood
+            allow_ffi: true
+            allow_callbacks: ["blood_ui_live_relayout_cb"]
+        },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    batches: [
+        Batch { name: "vault.ui", include: ["pkg/vault/ui/*.blood"], exclude: ["pkg/vault/ui/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vault/ui/*.blood"] }
+    ]
+}

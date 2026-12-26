@@ -1,0 +1,17 @@
+/// Session-based remote vault sync contract (`namespace vault.sync`).
+///
+/// Today the app runs strictly offline through `Transport.LocalOnly`. Separating the sync
+/// protocol, cursor, encrypted delta envelope, and `service Transport` boundary now lets a
+/// future remote backend package plug in with zero changes to `vault` or `vault.ui`.
+Package {
+    name: "vault.sync"
+    caps: []
+    test_caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "vault" },
+    ]
+    batches: [
+        Batch { name: "vault.sync", include: ["pkg/vault/sync/*.blood"], exclude: ["pkg/vault/sync/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/vault/sync/*.blood"] }
+    ]
+}
