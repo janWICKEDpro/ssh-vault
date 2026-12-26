@@ -23,7 +23,6 @@ pub enum VaultIcon {
     Check,
     Palette,
     Warning,
-    Biometric,
 }
 
 priv fn sf_symbol_name(icon: VaultIcon) -> str {
@@ -40,7 +39,6 @@ priv fn sf_symbol_name(icon: VaultIcon) -> str {
         .Check => "checkmark",
         .Palette => "slider.horizontal.3",
         .Warning => "exclamationmark.triangle",
-        .Biometric => "faceid",
     }
 }
 
@@ -56,14 +54,26 @@ priv fn stroke_for(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
     }
 }
 
+priv fn paint_slider_row(mut c: ui.canvas.Ctx, size: f32, ny: f32, kx: f32, st: ui.canvas.StrokeStyle) {
+    let r: f32 = 0.095
+    let left_end: f32 = kx - r - 0.02
+    let right_start: f32 = kx + r + 0.02
+    if left_end > 0.16 {
+        c.line(pt(size, 0.16, ny), pt(size, left_end, ny), st)
+    }
+    if right_start < 0.84 {
+        c.line(pt(size, right_start, ny), pt(size, 0.84, ny), st)
+    }
+    c.arc(pt(size, kx, ny), size * r, 0.0, TAU_F32, st)
+}
+
 priv fn paint_sdf_icon(mut c: ui.canvas.Ctx, icon: VaultIcon, size: f32, ink: ui.Color, overlay: bool) {
     c.set_overlay(overlay)
-    let w: f32 = if size >= 24.0 { 2.1 } else if size >= 18.0 { 1.8 } else { 1.6 }
+    let w: f32 = if size >= 24.0 { 2.1 } else if size >= 18.0 { 1.75 } else { 1.45 }
     let st = stroke_for(ink, w)
 
     match icon {
         .Lock => {
-            // Padlock shackle (top half-circle) + rounded rectangular body.
             c.arc(pt(size, 0.50, 0.42), size * 0.19, PI_F32, TAU_F32, st)
             c.line(pt(size, 0.31, 0.42), pt(size, 0.31, 0.49), st)
             c.line(pt(size, 0.69, 0.42), pt(size, 0.69, 0.49), st)
@@ -74,14 +84,12 @@ priv fn paint_sdf_icon(mut c: ui.canvas.Ctx, icon: VaultIcon, size: f32, ink: ui
             c.line(pt(size, 0.50, 0.62), pt(size, 0.50, 0.72), st)
         }
         .Key => {
-            // Circular key bow + horizontal blade + two teeth notches.
             c.arc(pt(size, 0.31, 0.50), size * 0.18, 0.0, TAU_F32, st)
             c.line(pt(size, 0.49, 0.50), pt(size, 0.86, 0.50), st)
             c.line(pt(size, 0.70, 0.50), pt(size, 0.70, 0.65), st)
             c.line(pt(size, 0.84, 0.50), pt(size, 0.84, 0.68), st)
         }
         .Share => {
-            // Upward arrow emerging from an open tray.
             c.line(pt(size, 0.50, 0.16), pt(size, 0.50, 0.64), st)
             c.line(pt(size, 0.32, 0.34), pt(size, 0.50, 0.16), st)
             c.line(pt(size, 0.68, 0.34), pt(size, 0.50, 0.16), st)
@@ -90,7 +98,6 @@ priv fn paint_sdf_icon(mut c: ui.canvas.Ctx, icon: VaultIcon, size: f32, ink: ui
             c.line(pt(size, 0.78, 0.82), pt(size, 0.78, 0.52), st)
         }
         .Copy => {
-            // Front card + offset back sheet corner.
             c.line(pt(size, 0.36, 0.34), pt(size, 0.80, 0.34), st)
             c.line(pt(size, 0.80, 0.34), pt(size, 0.80, 0.82), st)
             c.line(pt(size, 0.80, 0.82), pt(size, 0.36, 0.82), st)
@@ -99,16 +106,18 @@ priv fn paint_sdf_icon(mut c: ui.canvas.Ctx, icon: VaultIcon, size: f32, ink: ui
             c.line(pt(size, 0.20, 0.20), pt(size, 0.20, 0.66), st)
         }
         .Trash => {
-            // Minimalist bin: top bar, handle, tapered body, vertical ribs.
-            c.line(pt(size, 0.20, 0.28), pt(size, 0.80, 0.28), st)
-            c.line(pt(size, 0.38, 0.18), pt(size, 0.62, 0.18), st)
-            c.line(pt(size, 0.38, 0.18), pt(size, 0.38, 0.28), st)
-            c.line(pt(size, 0.62, 0.18), pt(size, 0.62, 0.28), st)
-            c.line(pt(size, 0.28, 0.28), pt(size, 0.32, 0.82), st)
-            c.line(pt(size, 0.32, 0.82), pt(size, 0.68, 0.82), st)
-            c.line(pt(size, 0.68, 0.82), pt(size, 0.72, 0.28), st)
-            c.line(pt(size, 0.44, 0.42), pt(size, 0.44, 0.68), st)
-            c.line(pt(size, 0.56, 0.42), pt(size, 0.56, 0.68), st)
+            // Spaced inner ribs (`0.41` / `0.59`) with fine stroke prevent fusion at 15pt.
+            let rib_w: f32 = if size < 18.0 { 1.25 } else { w }
+            let rib_st = stroke_for(ink, rib_w)
+            c.line(pt(size, 0.19, 0.27), pt(size, 0.81, 0.27), st)
+            c.line(pt(size, 0.37, 0.17), pt(size, 0.63, 0.17), st)
+            c.line(pt(size, 0.37, 0.17), pt(size, 0.37, 0.27), st)
+            c.line(pt(size, 0.63, 0.17), pt(size, 0.63, 0.27), st)
+            c.line(pt(size, 0.26, 0.27), pt(size, 0.30, 0.83), st)
+            c.line(pt(size, 0.30, 0.83), pt(size, 0.70, 0.83), st)
+            c.line(pt(size, 0.70, 0.83), pt(size, 0.74, 0.27), st)
+            c.line(pt(size, 0.41, 0.42), pt(size, 0.41, 0.69), rib_st)
+            c.line(pt(size, 0.59, 0.42), pt(size, 0.59, 0.69), rib_st)
         }
         .Plus => {
             c.line(pt(size, 0.50, 0.20), pt(size, 0.50, 0.80), st)
@@ -131,33 +140,18 @@ priv fn paint_sdf_icon(mut c: ui.canvas.Ctx, icon: VaultIcon, size: f32, ink: ui
             c.line(pt(size, 0.42, 0.76), pt(size, 0.82, 0.28), st)
         }
         .Palette => {
-            // Clean 3-slider tune icon matching iOS `slider.horizontal.3`.
-            c.line(pt(size, 0.18, 0.28), pt(size, 0.82, 0.28), st)
-            c.arc(pt(size, 0.36, 0.28), size * 0.08, 0.0, TAU_F32, st)
-            c.line(pt(size, 0.18, 0.52), pt(size, 0.82, 0.52), st)
-            c.arc(pt(size, 0.66, 0.52), size * 0.08, 0.0, TAU_F32, st)
-            c.line(pt(size, 0.18, 0.76), pt(size, 0.82, 0.76), st)
-            c.arc(pt(size, 0.44, 0.76), size * 0.08, 0.0, TAU_F32, st)
+            // Split slider tracks around hollow knob rings so knobs stay crisp on Android.
+            let sl_st = stroke_for(ink, 1.55)
+            paint_slider_row(mut c, size, 0.26, 0.36, sl_st)
+            paint_slider_row(mut c, size, 0.51, 0.66, sl_st)
+            paint_slider_row(mut c, size, 0.76, 0.42, sl_st)
         }
         .Warning => {
-            // Unmistakable warning triangle + exclamation mark.
             c.line(pt(size, 0.50, 0.16), pt(size, 0.86, 0.82), st)
             c.line(pt(size, 0.86, 0.82), pt(size, 0.14, 0.82), st)
             c.line(pt(size, 0.14, 0.82), pt(size, 0.50, 0.16), st)
             c.line(pt(size, 0.50, 0.40), pt(size, 0.50, 0.59), st)
             c.line(pt(size, 0.50, 0.70), pt(size, 0.50, 0.72), st)
-        }
-        .Biometric => {
-            // Four corner scan brackets + center node.
-            c.line(pt(size, 0.18, 0.34), pt(size, 0.18, 0.18), st)
-            c.line(pt(size, 0.18, 0.18), pt(size, 0.34, 0.18), st)
-            c.line(pt(size, 0.66, 0.18), pt(size, 0.82, 0.18), st)
-            c.line(pt(size, 0.82, 0.18), pt(size, 0.82, 0.34), st)
-            c.line(pt(size, 0.82, 0.66), pt(size, 0.82, 0.82), st)
-            c.line(pt(size, 0.82, 0.82), pt(size, 0.66, 0.82), st)
-            c.line(pt(size, 0.34, 0.82), pt(size, 0.18, 0.82), st)
-            c.line(pt(size, 0.18, 0.82), pt(size, 0.18, 0.66), st)
-            c.arc(pt(size, 0.50, 0.50), size * 0.11, 0.0, TAU_F32, st)
         }
     }
 }

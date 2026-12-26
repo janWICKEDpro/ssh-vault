@@ -1,5 +1,5 @@
 /// Unit tests for the 6-theme complementary palette system, WCAG 2.1 AA/AAA contrast ratios,
-/// and iOS Liquid Glass vs Android Material 3 style builders.
+/// and iOS Liquid Glass vs Android Material 3 Expressive style builders.
 namespace vault.ui_theme_tests
 
 test "each mode provides 3 distinct themes with matching mode metadata and complementary accents" {
@@ -28,14 +28,11 @@ test "each mode provides 3 distinct themes with matching mode metadata and compl
     let p_mis = vault.ui.palette_for(.Mist)
     let p_san = vault.ui.palette_for(.Sand)
 
-    // All 6 palettes have distinct canvas backgrounds and distinct primary accents within each mode.
     assert p_obs.bg != p_mid.bg && p_obs.bg != p_car.bg && p_mid.bg != p_car.bg
     assert p_por.bg != p_mis.bg && p_por.bg != p_san.bg && p_mis.bg != p_san.bg
     assert p_obs.accent != p_mid.accent && p_obs.accent != p_car.accent && p_mid.accent != p_car.accent
     assert p_por.accent != p_mis.accent && p_por.accent != p_san.accent && p_mis.accent != p_san.accent
 
-    // Every theme pairs a distinct primary accent with a complementary secondary accent
-    // and maintains a 4-step tonal surface ladder (`bg != surface != surface_elevated != surface_pill`).
     let all: Vec<vault.ui.ThemeVariant> = [.Obsidian, .Midnight, .Carbon, .Porcelain, .Mist, .Sand]
     for v in all {
         let p = vault.ui.palette_for(v)
@@ -50,7 +47,7 @@ test "each mode provides 3 distinct themes with matching mode metadata and compl
     }
 }
 
-test "all 6 complementary themes satisfy WCAG 2.1 AAA primary text and AA accent/button contrast" {
+test "all 6 complementary themes satisfy WCAG 2.1 AAA primary text and AA accent/button/icon contrast" {
     let all: Vec<vault.ui.ThemeVariant> = [.Obsidian, .Midnight, .Carbon, .Porcelain, .Mist, .Sand]
     for v in all {
         let h = vault.ui.palette_hex(v)
@@ -60,10 +57,12 @@ test "all 6 complementary themes satisfy WCAG 2.1 AAA primary text and AA accent
         assert ui.tokens.meets_aaa(h.text, h.surface_elevated)
         assert ui.tokens.meets_aaa(h.text, h.surface_pill)
 
-        // Secondary and muted copy meet WCAG AA (>= 4.5:1) on primary surfaces.
+        // Secondary and muted copy/icons meet WCAG AA (>= 4.5:1) on canvas, card, and pill surfaces.
         assert ui.tokens.meets_aa(h.text_secondary, h.surface)
         assert ui.tokens.meets_aa(h.text_secondary, h.surface_pill)
+        assert ui.tokens.meets_aa(h.muted, h.bg)
         assert ui.tokens.meets_aa(h.muted, h.surface)
+        assert ui.tokens.meets_aa(h.muted, h.surface_pill)
 
         // Solid primary, complementary secondary, and destructive buttons meet WCAG AA (>= 4.5:1).
         assert ui.tokens.meets_aa(h.accent_fg, h.accent)
@@ -75,6 +74,7 @@ test "all 6 complementary themes satisfy WCAG 2.1 AAA primary text and AA accent
         assert ui.tokens.meets_aa(h.secondary, h.surface)
         assert ui.tokens.meets_aa(h.danger, h.surface)
         assert ui.tokens.meets_aa(h.ok, h.surface)
+        assert ui.tokens.meets_aa(h.warn, h.surface)
         assert ui.tokens.meets_aa(h.role_personal, h.surface)
         assert ui.tokens.meets_aa(h.role_work, h.surface)
         assert ui.tokens.meets_aa(h.role_deploy, h.surface)
@@ -104,25 +104,31 @@ test "ThemeChoice preserves remembered dark and light selections across mode tog
 test "Liquid Glass applies glass optics only to floating chrome while Material 3 stays tonal and flat" {
     let p = vault.ui.palette_for(.Obsidian)
 
-    // Content cards stay flat solid surfaces on both platforms (no glass over content).
+    // Content cards stay flat solid surfaces with no squircle clip on both platforms.
     let ios_group = vault.ui.group_card_style(p, .IosLiquidGlass)
     let m3_group = vault.ui.group_card_style(p, .AndroidMaterial3)
-    assert ios_group.glass is .Flat
+    assert ios_group.glass is .Flat && !ios_group.clip_children
     assert ios_group.corners is .Squircle
-    assert m3_group.glass is .Flat
+    assert m3_group.glass is .Flat && !m3_group.clip_children
     assert m3_group.corners is .Rounded
 
     // Floating chrome uses real Liquid Glass optics (`overlay` + `frost` + `GlassRim`) on iOS
-    // and flat tonal surfaces on Android (Vulkan disables shadows for non-rect quads).
-    let ios_bar = vault.ui.floating_bar_style(p, .IosLiquidGlass, .Dark)
-    let m3_bar = vault.ui.floating_bar_style(p, .AndroidMaterial3, .Dark)
-    assert ios_bar.glass is .Pill
-    assert ios_bar.glass_rim is .Some(_)
-    assert ios_bar.overlay && ios_bar.frost > 0.5
-    assert ios_bar.corners is .Capsule
-    assert m3_bar.glass is .Flat
-    assert m3_bar.glass_rim is .None
-    assert m3_bar.shadow_blur > 0.0
+    // and elevated flat tonal surfaces on Android (Vulkan disables shadows for non-rect quads).
+    let ios_circle = vault.ui.chrome_circle_style(p, .IosLiquidGlass, .Dark)
+    let m3_circle = vault.ui.chrome_circle_style(p, .AndroidMaterial3, .Dark)
+    assert ios_circle.glass is .Pill && ios_circle.glass_rim is .Some(_)
+    assert ios_circle.overlay && ios_circle.frost > 0.5
+    assert m3_circle.glass is .Flat && m3_circle.glass_rim is .None && m3_circle.shadow_blur > 0.0
+
+    let ios_fab = vault.ui.fab_style(p, .IosLiquidGlass, .Light)
+    let m3_fab = vault.ui.fab_style(p, .AndroidMaterial3, .Light)
+    assert ios_fab.glass is .Pill && ios_fab.frost > 0.5 && ios_fab.corners is .Capsule
+    assert m3_fab.glass is .Flat && m3_fab.shadow_blur > 0.0 && m3_fab.radius == 20.0
+
+    let ios_modal = vault.ui.modal_panel_style(p, .IosLiquidGlass, .Dark)
+    let m3_modal = vault.ui.modal_panel_style(p, .AndroidMaterial3, .Dark)
+    assert ios_modal.glass is .Surface && ios_modal.frost > 0.9 && ios_modal.blocks_input
+    assert m3_modal.glass is .Flat && m3_modal.shadow_blur > 0.0 && m3_modal.blocks_input
 
     // Material 3 Expressive segmented key tiles use asymmetric outer/inner CornerRadii.
     let first = vault.ui.m3_segmented_tile_style(p, 0u64, 3u64)
@@ -131,6 +137,10 @@ test "Liquid Glass applies glass optics only to floating chrome while Material 3
     assert first.radii == .Some(ui.CornerRadii.new(24.0, 24.0, 8.0, 8.0))
     assert mid.radii == .Some(ui.CornerRadii.new(8.0, 8.0, 8.0, 8.0))
     assert last.radii == .Some(ui.CornerRadii.new(8.0, 8.0, 24.0, 24.0))
+
+    // Compact formatters keep mobile key rows bounded.
+    assert vault.ui.compact_fingerprint("SHA256:abcdefghijklmnopqrstuvwxyz0123456789") == "SHA256:abcde..6789"
+    assert vault.ui.compact_label("super-long-production-bastion-key-name", 18u64).len() <= 18u64
 
     // Scroll overscroll differs per OS.
     assert vault.ui.scroll_overscroll(.IosLiquidGlass) is .None

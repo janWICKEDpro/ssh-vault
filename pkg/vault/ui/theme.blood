@@ -19,27 +19,11 @@ pub enum PlatformStyle {
     AndroidMaterial3,
 }
 
-/// Human label for `style`.
-pub fn PlatformStyle.label(style: PlatformStyle) -> str {
-    match style {
-        .IosLiquidGlass => "iOS Liquid Glass",
-        .AndroidMaterial3 => "Android Material 3",
-    }
-}
-
 /// Top-level brightness mode.
 @derive(Copy, Eq, Hash, Show, std.Json)
 pub enum ThemeMode {
     Dark,
     Light,
-}
-
-/// Human label for `mode`.
-pub fn ThemeMode.label(mode: ThemeMode) -> str {
-    match mode {
-        .Dark => "Dark",
-        .Light => "Light",
-    }
 }
 
 /// Six curated themes: three crafted for Dark mode and three for Light mode.
@@ -60,14 +44,6 @@ pub fn ThemeVariant.for_mode(mode: ThemeMode) -> Vec<ThemeVariant> {
     match mode {
         .Dark => [.Obsidian, .Midnight, .Carbon],
         .Light => [.Porcelain, .Mist, .Sand],
-    }
-}
-
-/// Default theme when switching into `mode`.
-pub fn ThemeVariant.default_for(mode: ThemeMode) -> ThemeVariant {
-    match mode {
-        .Dark => .Obsidian,
-        .Light => .Porcelain,
     }
 }
 
@@ -156,8 +132,8 @@ pub struct SafeInsets {
 }
 
 /// Packed `0xRRGGBB` sRGB tokens for one [[ThemeVariant]], shared between runtime palettes
-/// and automated WCAG 2.1 AA/AAA contrast verification tests.
-@derive(Copy, Eq)
+/// and automated WCAG 2.1 AA/AAA contrast verification tests. Non-`Copy` to avoid stack copies.
+@derive(Eq)
 pub struct PaletteHex {
     pub bg: u32,
     pub surface: u32,
@@ -183,8 +159,9 @@ pub struct PaletteHex {
     pub role_server: u32,
 }
 
-/// Complete semantic color palette for one [[ThemeVariant]].
-@derive(Copy, Eq)
+/// Complete semantic color palette for one [[ThemeVariant]]. Borrowed by reference across UI
+/// helpers (non-`Copy` to avoid 416-byte value copies).
+@derive(Eq)
 pub struct Palette {
     pub bg: ui.Color,
     pub surface: ui.Color,
@@ -225,7 +202,7 @@ priv fn rgba(hex: u32, alpha: f32) -> ui.Color {
 /// Returns the authoritative packed `0xRRGGBB` sRGB tokens for `variant`.
 pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
     match variant {
-        // Dark 1: Obsidian — Deep Velvet Plum × Electric Magenta & Cyber Mint (178.6 deg)
+        // Dark 1: Obsidian — Deep Velvet Plum x Electric Magenta & Cyber Mint (178.6 deg)
         .Obsidian => PaletteHex {
             bg: 0x0C0813u32,
             surface: 0x161022u32,
@@ -250,7 +227,7 @@ pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
             role_deploy: 0xFFBE47u32,
             role_server: 0x8AA8FFu32,
         },
-        // Dark 2: Midnight — Abyssal Indigo × Hyper Cobalt & Solar Gold (170.3 deg)
+        // Dark 2: Midnight — Abyssal Indigo x Hyper Cobalt & Solar Gold (170.3 deg)
         .Midnight => PaletteHex {
             bg: 0x070B18u32,
             surface: 0x10182Eu32,
@@ -275,7 +252,7 @@ pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
             role_deploy: 0x3AE3EDu32,
             role_server: 0xD48FFFu32,
         },
-        // Dark 3: Carbon — Volcanic Basalt × Acid Emerald & Electric Orchid (155.8 deg)
+        // Dark 3: Carbon — Volcanic Basalt x Acid Emerald & Electric Orchid (155.8 deg)
         .Carbon => PaletteHex {
             bg: 0x0A0F0Du32,
             surface: 0x131C18u32,
@@ -300,7 +277,7 @@ pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
             role_deploy: 0xFFB247u32,
             role_server: 0x56D4FFu32,
         },
-        // Light 1: Porcelain — Gallery Alabaster × Royal Cobalt & Solar Flame (138.6 deg)
+        // Light 1: Porcelain — Gallery Alabaster x Royal Cobalt & Solar Flame (138.6 deg)
         .Porcelain => PaletteHex {
             bg: 0xECEFF8u32,
             surface: 0xF8FAFFu32,
@@ -325,7 +302,7 @@ pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
             role_deploy: 0x04735Fu32,
             role_server: 0x7322D4u32,
         },
-        // Light 2: Mist — Lavender Quartz × Berry Magenta & Lagoon Teal (151.3 deg)
+        // Light 2: Mist — Lavender Quartz x Berry Magenta & Lagoon Teal (151.3 deg)
         .Mist => PaletteHex {
             bg: 0xF1ECF8u32,
             surface: 0xFAF8FEu32,
@@ -350,7 +327,7 @@ pub fn palette_hex(variant: ThemeVariant) -> PaletteHex {
             role_deploy: 0x9E4B00u32,
             role_server: 0x4736D6u32,
         },
-        // Light 3: Sand — Sunlit Linen × Botanical Emerald & Royal Plum (144.8 deg)
+        // Light 3: Sand — Sunlit Linen x Botanical Emerald & Royal Plum (144.8 deg)
         .Sand => PaletteHex {
             bg: 0xF3ECE1u32,
             surface: 0xFBF8F3u32,
@@ -384,7 +361,6 @@ pub fn palette_for(variant: ThemeVariant) -> Palette {
     let is_dark = variant.mode() is .Dark
     let border_a: f32 = if is_dark { 0.16 } else { 0.14 }
     let divider_a: f32 = if is_dark { 0.09 } else { 0.09 }
-    // Translucent substrate tuned for Metal `frost` refraction while preserving AAA legibility.
     let glass_a: f32 = if is_dark { 0.60 } else { 0.74 }
     let rim_a: f32 = if is_dark { 0.28 } else { 0.92 }
     let soft_a: f32 = if is_dark { 0.15 } else { 0.11 }
@@ -433,33 +409,22 @@ pub fn role_color(p: Palette, role: vault.Role) -> ui.Color {
     }
 }
 
-/// Maps an SSH key [[vault.Role]] to a semantic badge tone (legacy kit helper).
-pub fn role_badge_tone(role: vault.Role) -> ui.kit.BadgeTone {
-    match role {
-        .Personal => .Link,
-        .Work => .Ok,
-        .Production => .Danger,
-        .Staging => .Warn,
-        .Deploy => .Accent,
-        .Signing => .Neutral,
-        .Custom { .. } => .Neutral,
-    }
-}
-
-/// Maps sync mode to a status pill tone.
-pub fn sync_badge_tone(mode: vault.sync.Mode) -> ui.kit.BadgeTone {
-    match mode {
-        .LocalOnly => .Neutral,
-        .SessionActive => .Ok,
-        .SessionPaused => .Warn,
-        .ConflictPending => .Danger,
-    }
-}
-
-/// Shortens an OpenSSH SHA-256 fingerprint for compact mobile key rows.
+/// Shortens an OpenSSH SHA-256 fingerprint to fit comfortably alongside row actions on 360dp phones.
 pub fn compact_fingerprint(fp: str) -> str {
-    if fp.len() <= 24u64 { return fp.clone() }
-    let head = fp[0..16]
-    let tail = fp[fp.len() - 6u64..fp.len()]
-    "${head}...${tail}"
+    if fp.len() <= 18u64 { return fp.clone() }
+    let head_end = fp.floor_char_boundary(12u64)
+    let tail_start = fp.floor_char_boundary(fp.len() - 4u64)
+    let head = fp[0u64..head_end]
+    let tail = fp[tail_start..fp.len()]
+    "${head}..${tail}"
+}
+
+/// UTF-8-safe single-line label truncation for compact mobile key rows.
+pub fn compact_label(label: str, max_bytes: u64) -> str {
+    if label.len() <= max_bytes || max_bytes < 4u64 {
+        return label.clone()
+    }
+    let cut = label.floor_char_boundary(max_bytes - 2u64)
+    let head = label[0u64..cut]
+    "${head}.."
 }

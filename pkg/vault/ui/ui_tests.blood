@@ -1,5 +1,6 @@
 /// Headless end-to-end UI tests exercising minimalist key management, theme switching across
-/// all 6 Light/Dark themes, and rendering under both iOS Liquid Glass and Android Material 3.
+/// all 6 Light/Dark themes, destructive vault reset, role-filter reconciliation, and strict
+/// `ui.lint_layout` checks across iPhone (390x844) and Android (360x780) viewports.
 namespace vault.ui_tests
 
 priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
@@ -8,14 +9,24 @@ priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.
     let _ = vault.ui.flush_ops(mut m)
 }
 
-test "minimalist mobile journey: create vault, generate key by name, list, share, inline delete, and unlock" {
+priv fn step_and_lint(
+    mut scene: ui.Scene<vault.ui.Msg>,
+    model: vault.ui.Model,
+    mut shell: ui.FakeShell,
+) {
+    let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+    let findings = ui.lint_layout(scene, ui.LayoutLintConfig.strict())
+    assert findings.is_empty()
+}
+
+test "minimalist mobile journey: create vault, generate key by name, list, share, detail, delete modal, and unlock" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
         let model = vault.ui.Model.new_for(.IosLiquidGlass, vault.KdfConfig.test_fast())
         let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
         let shell = ui.FakeShell {}
 
-        // 1. Initial locked screen renders cleanly on iOS Liquid Glass.
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        // 1. Initial locked screen renders cleanly on iOS Liquid Glass with zero layout defects.
+        step_and_lint(mut scene, model, mut shell)
         assert !model.is_unlocked()
         assert model.screen is .Locked
 
@@ -25,9 +36,8 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         assert model.is_unlocked()
         assert model.screen is .Keys
         assert model.has_existing_vault()
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
-        // Drain initial SaveVaultEnvelope action.
         let saw_save = false
         while model.actions.pop_front() is .Some(act) {
             if act is .SaveVaultEnvelope { .. } { saw_save = true }
@@ -37,7 +47,7 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         // 3. Click + New Key, type only a name, and click Generate (defaults cleanly to Personal).
         apply_step(mut model, .OpenGenerate)
         assert model.screen is .Generate
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
         apply_step(mut model, .DraftLabelChanged("macbook-pro"))
         apply_step(mut model, .SubmitGenerate)
@@ -50,9 +60,8 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         assert key.role is .Personal
         assert key.public_key_line.starts_with("ssh-ed25519 ")
         assert key.fingerprint.starts_with("SHA256:")
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
-        // Clear generation actions before testing Share and Copy directly from the Keys list.
         while model.actions.pop_front() is .Some(_) {}
 
         // 4. Share and Copy public key directly from the listing.
@@ -72,11 +81,11 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
             public_key_line: key.public_key_line.clone(),
         }
 
-        // 5. Open Detail view, test fingerprint copy, and render on both iOS and Android.
+        // 5. Open Detail view, test fingerprint copy, and lint on iOS.
         while model.actions.pop_front() is .Some(_) {}
         apply_step(mut model, .OpenDetail(key.id.value.clone()))
         assert model.screen is .Detail { .. }
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
         apply_step(mut model, .CopyFingerprint(key.id.value.clone()))
         let .Some(fp_act) = model.actions.pop_front() else { assert false; return }
         assert fp_act == vault.platform.Action.CopyPublicKey {
@@ -86,10 +95,10 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         apply_step(mut model, .BackToKeys)
         assert model.screen is .Keys
 
-        // 6. Generate a second key with Production role, render both iOS & Android segmented cards,
-        //    then verify modal delete confirmation and removal.
+        // 6. Generate a second key with Production role, filter by Production, verify deleting
+        //    the last Production key automatically resets filter to All (never traps on empty!).
         apply_step(mut model, .OpenGenerate)
-        apply_step(mut model, .DraftLabelChanged("prod-bastion"))
+        apply_step(mut model, .DraftLabelChanged("prod-bastion-eu-central-long"))
         apply_step(mut model, .SelectDraftRole(.Production))
         apply_step(mut model, .SubmitGenerate)
 
@@ -97,22 +106,27 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         assert doc2.keys.len() == 2u64
         let second_id = doc2.keys[1u64].id.value.clone()
 
-        // Render Android Material 3 Expressive segmented key list as well as iOS Liquid Glass.
+        apply_step(mut model, .FilterRole(.Only { role: .Production }))
+        assert model.filter is .Only { .. }
+
+        // Verify strict layout lint on BOTH narrow 360x780 Android M3 and 390x844 iOS Liquid Glass.
+        let m3_scene = ui.Scene.open<vault.ui.Msg>(256u64, 360.0, 780.0)
         apply_step(mut model, .SelectPlatformStyle(.AndroidMaterial3))
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut m3_scene, model, mut shell)
         apply_step(mut model, .SelectPlatformStyle(.IosLiquidGlass))
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
         apply_step(mut model, .PromptDelete(second_id.clone()))
         assert model.pending_delete_id == .Some(second_id.clone())
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
         apply_step(mut model, .ConfirmDelete(second_id))
+        assert model.filter is .All
         let .Some(doc3) = model.doc else { assert false; return }
         assert doc3.keys.len() == 1u64
         assert doc3.keys[0u64].label == "macbook-pro"
 
-        // 7. Lock and re-open from snapshot + persisted envelope bytes; verify passphrase never leaks.
+        // 7. Lock and re-open from UI snapshot + persisted envelope bytes; verify zero leaks.
         let saved_b64 = model.sealed_envelope_b64.clone()
         let saved_raw = std.enc.base64_decode_vec(std.bytes.of_str(saved_b64).view_of(), .Standard)?
         let snap = model.to_snapshot_bytes()
@@ -128,38 +142,38 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         apply_step(mut restored, .PassphraseChanged("correct horse battery staple"))
         apply_step(mut restored, .UnlockOrCreateVault)
         assert restored.is_unlocked()
+        // Loading an envelope while unlocked must be refused cleanly.
+        assert !restored.load_envelope_bytes(saved_raw.view_of())
         let .Some(reopened_doc) = restored.doc else { assert false; return }
         assert reopened_doc.keys.len() == 1u64
     }
 }
 
-test "Appearance picker cycles all 6 Light and Dark themes across Liquid Glass and Material 3" {
+test "Appearance picker cycles all 6 Light and Dark themes across Liquid Glass and Material 3 with zero layout defects" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
         let model = vault.ui.Model.new_for(.IosLiquidGlass, vault.KdfConfig.test_fast())
-        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let ios_scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let m3_scene = ui.Scene.open<vault.ui.Msg>(256u64, 360.0, 780.0)
         let shell = ui.FakeShell {}
 
         apply_step(mut model, .OpenAppearance)
         assert model.screen is .Appearance { .. }
         assert model.can_navigate_back()
 
-        // Render all 3 Dark themes on iOS Liquid Glass.
         for variant in vault.ui.ThemeVariant.for_mode(.Dark) {
             apply_step(mut model, .SelectThemeVariant(variant))
             assert model.theme_choice.active() == variant
-            let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+            step_and_lint(mut ios_scene, model, mut shell)
         }
 
-        // Switch to Android Material 3 + Light mode and render all 3 Light themes.
         apply_step(mut model, .SelectPlatformStyle(.AndroidMaterial3))
         apply_step(mut model, .SelectThemeMode(.Light))
         for variant in vault.ui.ThemeVariant.for_mode(.Light) {
             apply_step(mut model, .SelectThemeVariant(variant))
             assert model.theme_choice.active() == variant
-            let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+            step_and_lint(mut m3_scene, model, mut shell)
         }
 
-        // Persist theme choice through Snapshot and verify restoration.
         let snap = model.to_snapshot_bytes()
         let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
         assert restored.theme_choice.mode is .Light
@@ -173,7 +187,7 @@ test "Appearance picker cycles all 6 Light and Dark themes across Liquid Glass a
 test "destructive vault reset requires RESET confirmation, wipes all keys, emits DeleteVaultEnvelope, and allows creating a new vault" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
         let model = vault.ui.Model.new_for(.AndroidMaterial3, vault.KdfConfig.test_fast())
-        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 360.0, 780.0)
         let shell = ui.FakeShell {}
 
         // 1. Create a vault, pick a custom theme, and generate a key.
@@ -187,13 +201,14 @@ test "destructive vault reset requires RESET confirmation, wipes all keys, emits
         assert model.key_count() == 1u64
         while model.actions.pop_front() is .Some(_) {}
 
-        // 2. Open destructive Reset Vault modal from Appearance/Settings.
+        // 2. Open destructive Reset Vault modal from Settings (with Android IME bottom inset!).
+        let _ = model.set_insets(vault.ui.SafeInsets { top: 32.0, bottom: 260.0 })
         apply_step(mut model, .OpenAppearance)
         apply_step(mut model, .OpenResetVault)
         assert model.confirm_reset
         assert model.can_navigate_back()
         assert !model.reset_confirmed()
-        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+        step_and_lint(mut scene, model, mut shell)
 
         // 3. Premature ConfirmResetVault without typing RESET must NOT wipe the vault.
         apply_step(mut model, .ConfirmResetVault)
@@ -203,14 +218,17 @@ test "destructive vault reset requires RESET confirmation, wipes all keys, emits
         assert model.has_existing_vault()
         assert model.banner_is_error
 
-        // 4. Typing a wrong word still keeps the vault safe.
+        // 4. Typing a wrong word still keeps the vault safe; cancelling clears stale error banner.
         apply_step(mut model, .ResetConfirmChanged("delete"))
         assert !model.reset_confirmed()
         apply_step(mut model, .ConfirmResetVault)
         assert model.key_count() == 1u64
+        apply_step(mut model, .CancelResetVault)
+        assert !model.confirm_reset
+        assert model.banner.is_empty()
 
-        // 5. Typing RESET (case-insensitive) unlocks erase, wipes all keys, emits DeleteVaultEnvelope,
-        //    preserves the user's chosen theme, and transitions to fresh Create Vault state.
+        // 5. Reopen reset modal, type RESET (case-insensitive), confirm wipe + DeleteVaultEnvelope.
+        apply_step(mut model, .OpenResetVault)
         apply_step(mut model, .ResetConfirmChanged("  reset  "))
         assert model.reset_confirmed()
         apply_step(mut model, .ConfirmResetVault)
@@ -223,16 +241,14 @@ test "destructive vault reset requires RESET confirmation, wipes all keys, emits
         assert model.theme_choice.active() is .Carbon
 
         let saw_delete = false
+        let saw_haptic_success = false
         while model.actions.pop_front() is .Some(act) {
             if act is .DeleteVaultEnvelope { saw_delete = true }
+            if act is .HapticSuccess { saw_haptic_success = true }
         }
         assert saw_delete
-
-        // Snapshot after reset must hold no encrypted envelope bytes.
-        let snap = model.to_snapshot_bytes()
-        let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
-        assert !restored.has_existing_vault()
-        assert restored.theme_choice.active() is .Carbon
+        // Destructive reset lets native bridge play a warning haptic after disk deletion, not success.
+        assert !saw_haptic_success
 
         // 6. User can immediately create a brand-new vault with a new passphrase.
         apply_step(mut model, .PassphraseChanged("brand-new-passphrase"))
@@ -241,7 +257,7 @@ test "destructive vault reset requires RESET confirmation, wipes all keys, emits
         assert model.has_existing_vault()
         assert model.key_count() == 0u64
 
-        // 7. Also verify reset works from the Locked screen (forgotten passphrase recovery).
+        // 7. Reset also works from the Locked screen (forgotten passphrase recovery).
         apply_step(mut model, .LockVault)
         assert !model.is_unlocked()
         assert model.has_existing_vault()

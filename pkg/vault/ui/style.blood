@@ -5,13 +5,16 @@
 /// - iOS Liquid Glass (`PlatformStyle.IosLiquidGlass`):
 ///   - Strict 2-layer separation: Liquid Glass (`overlay: true` + `frost` + `ui.Glass.Pill`/`.Surface`
 ///     + `ui.GlassRim`) lives exclusively on floating chrome, toasts, and modal alerts.
-///   - Content layer (keys list, forms, code wells) uses solid `Squircle` surfaces (`26pt` outer,
-///     exact concentric `14pt` inner = `26 - 12`), zero heavy shadows, and `0.5pt` hairlines.
+///   - Content layer uses solid `Squircle` surfaces (`26pt` outer, exact concentric `14pt` inner =
+///     `26 - 12`), zero `clip_children` on squircles (avoiding GPU circular clip crescent gaps),
+///     and `0.5pt` inset hairlines.
+///   - Because Metal's `QUAD_GLASS` lane repurposes shadow slots for rim sheen/wash, floating glass
+///     controls stack a clear-fill `ios_glass_shadow_style` rect behind them for crisp light-mode lift.
 /// - Android Material 3 Expressive (`PlatformStyle.AndroidMaterial3`):
-///   - Never uses `ui.Glass` (Vulkan falls back and disables shadows for non-rect quads); instead
-///     uses 4-step chromatic tonal elevation (`bg` -> `surface` -> `surface_elevated` -> `surface_pill`),
-///     asymmetric segmented list `CornerRadii`, shape-morphing chips (`Capsule` <-> `12dp Rounded`),
-///     a vibrant solid `accent` Extended FAB (`20dp` rounded), and `ui.Overscroll.Stretch`.
+///   - Never uses `ui.Glass`; uses 4-step chromatic tonal elevation (`bg` -> `surface` ->
+///     `surface_elevated` -> `surface_pill`), asymmetric segmented list `CornerRadii`, shape-morphing
+///     chips (`Capsule` <-> `12dp Rounded`), a vibrant solid `accent` Extended FAB (`20dp` rounded),
+///     and `ui.Overscroll.Stretch`.
 namespace vault.ui
 
 /// Optical specular rim used exclusively on floating iOS Liquid Glass controls.
@@ -38,6 +41,22 @@ pub fn ios_glass_rim(mode: ThemeMode) -> ui.GlassRim {
     }
 }
 
+/// Separate optical drop-shadow quad stacked behind iOS Liquid Glass pills/circles (since Metal's
+/// `QUAD_GLASS` shader repurposes shadow channels for rim sheen and corner catch-light).
+pub fn ios_glass_shadow_style(mode: ThemeMode, radius: f32, corners: ui.CornerShape) -> ui.Style {
+    let alpha: f32 = if mode is .Dark { 0.34 } else { 0.14 }
+    ui.Style {
+        bg: .Some(ui.Color.clear()),
+        radius,
+        corners,
+        overlay: true,
+        blocks_input: false,
+        shadow_blur: 14.0,
+        shadow_dy: 4.0,
+        shadow_alpha: alpha,
+    }
+}
+
 /// Scroll container overscroll behavior matching each mobile OS.
 pub fn scroll_overscroll(platform: PlatformStyle) -> ui.Overscroll {
     match platform {
@@ -46,27 +65,28 @@ pub fn scroll_overscroll(platform: PlatformStyle) -> ui.Overscroll {
     }
 }
 
-/// Root screen canvas background style.
+/// Root screen canvas background style (painted once on `root_stack` for zero redundant overdraw).
 pub fn canvas_bg_style(p: Palette) -> ui.Style {
     ui.Style { bg: .Some(p.bg) }
 }
 
-/// Root padded canvas style for legacy helpers and non-scrolling centered views.
-pub fn canvas_style(p: Palette, insets: SafeInsets) -> ui.Style {
+/// Soft vertical scroll-edge fade gradient behind floating top bars so scrolling cards melt
+/// smoothly beneath titles without harsh text collisions.
+pub fn top_scroll_fade_style(p: Palette) -> ui.Style {
     ui.Style {
-        bg: .Some(p.bg),
-        pad: ui.Insets {
-            left: 20.0 + insets.left,
-            top: 14.0 + insets.top,
-            right: 20.0 + insets.right,
-            bottom: 16.0 + insets.bottom,
-            specified: true,
-        },
+        gradient: .Some(ui.Gradient {
+            from: p.bg,
+            to: p.bg.with_alpha(0.0),
+            vertical: true,
+            rim_alpha: 0.0,
+        }),
+        overlay: true,
+        blocks_input: false,
     }
 }
 
-/// Horizontal dual-accent complementary gradient ribbon (`accent -> secondary`, 2.5 pt tall)
-/// that gives hero surfaces an unmistakable T3 / jewel-toned signature without visual noise.
+/// Horizontal dual-accent complementary gradient ribbon (`accent -> secondary`, capsule-ended
+/// so it sits cleanly inside squircle cards without needing circular `clip_children`).
 pub fn accent_ribbon_style(p: Palette) -> ui.Style {
     ui.Style {
         gradient: .Some(ui.Gradient {
@@ -75,6 +95,7 @@ pub fn accent_ribbon_style(p: Palette) -> ui.Style {
             vertical: false,
             rim_alpha: 0.0,
         }),
+        corners: .Capsule,
     }
 }
 
@@ -87,7 +108,6 @@ pub fn group_card_style(p: Palette, platform: PlatformStyle) -> ui.Style {
             border: .Some(p.border),
             radius: 26.0,
             corners: .Squircle,
-            clip_children: true,
         },
         .AndroidMaterial3 => ui.Style {
             bg: .Some(p.surface),
@@ -95,8 +115,22 @@ pub fn group_card_style(p: Palette, platform: PlatformStyle) -> ui.Style {
             border: .Some(p.border),
             radius: 24.0,
             corners: .Rounded,
-            clip_children: true,
         },
+    }
+}
+
+/// Row style inside an iOS `insetGrouped` card with corner radii matching the card's outer ends
+/// so hover/press highlights hug rounded corners cleanly without triggering `SquircleClip`.
+pub fn ios_grouped_row_style(p: Palette, index: u64, count: u64) -> ui.Style {
+    let top_r: f32 = if index == 0u64 { 24.0 } else { 0.0 }
+    let bot_r: f32 = if index + 1u64 >= count { 24.0 } else { 0.0 }
+    ui.Style {
+        bg: .Some(p.surface),
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.04)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.08)),
+        radii: .Some(ui.CornerRadii.new(top_r, top_r, bot_r, bot_r)),
+        corners: .Rounded,
+        pad: ui.Insets.xy(16.0, 14.0),
     }
 }
 
@@ -114,7 +148,6 @@ pub fn m3_segmented_tile_style(p: Palette, index: u64, count: u64) -> ui.Style {
         radii: .Some(ui.CornerRadii.new(top_r, top_r, bot_r, bot_r)),
         corners: .Rounded,
         pad: ui.Insets.xy(16.0, 14.0),
-        clip_children: true,
     }
 }
 
@@ -128,7 +161,6 @@ pub fn sheet_card_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) ->
             border: .Some(p.border),
             radius: 26.0,
             corners: .Squircle,
-            clip_children: true,
         },
         .AndroidMaterial3 => ui.Style {
             bg: .Some(p.surface_elevated),
@@ -138,39 +170,6 @@ pub fn sheet_card_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) ->
             corners: .Rounded,
             shadow_blur: 14.0,
             shadow_dy: 3.0,
-            shadow_alpha: m3_shadow,
-            clip_children: true,
-        },
-    }
-}
-
-/// Floating Liquid Glass pill container on iOS (`overlay: true` + `frost` + `GlassRim`),
-/// or tonal floating bar on Android Material 3.
-pub fn floating_bar_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
-    let m3_shadow: f32 = if mode is .Dark { 0.36 } else { 0.14 }
-    match platform {
-        .IosLiquidGlass => ui.Style {
-            bg: .Some(p.glass_tint),
-            border_w: 1.0,
-            border: .Some(p.glass_rim),
-            corners: .Capsule,
-            pad: ui.Insets.xy(14.0, 8.0),
-            overlay: true,
-            blocks_input: false,
-            frost: 0.92,
-            glass: .Pill,
-            glass_rim: .Some(ios_glass_rim(mode)),
-        },
-        .AndroidMaterial3 => ui.Style {
-            bg: .Some(p.surface_elevated),
-            border_w: 1.0,
-            border: .Some(p.border),
-            corners: .Capsule,
-            pad: ui.Insets.xy(14.0, 8.0),
-            overlay: true,
-            blocks_input: false,
-            shadow_blur: 16.0,
-            shadow_dy: 4.0,
             shadow_alpha: m3_shadow,
         },
     }
@@ -209,45 +208,6 @@ pub fn chrome_circle_style(p: Palette, platform: PlatformStyle, mode: ThemeMode)
     }
 }
 
-/// Compact floating capsule button for text actions (e.g. "Done").
-pub fn chrome_pill_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
-    let hover = ui.Color.over_srgb(p.surface_pill, p.text, 0.06)
-    let pressed = ui.Color.over_srgb(p.surface_pill, p.text, 0.12)
-    match platform {
-        .IosLiquidGlass => ui.Style {
-            bg: .Some(p.glass_tint),
-            hover_bg: .Some(ui.Color.over_srgb(p.glass_tint, p.text, 0.08)),
-            pressed_bg: .Some(ui.Color.over_srgb(p.glass_tint, p.text, 0.14)),
-            border_w: 1.0,
-            border: .Some(p.glass_rim),
-            color: .Some(p.text),
-            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
-            text_trim: .Cap,
-            corners: .Capsule,
-            pad: ui.Insets.xy(16.0, 10.0),
-            overlay: true,
-            blocks_input: false,
-            frost: 0.90,
-            glass: .Pill,
-            glass_rim: .Some(ios_glass_rim(mode)),
-        },
-        .AndroidMaterial3 => ui.Style {
-            bg: .Some(p.surface_pill),
-            hover_bg: .Some(hover),
-            pressed_bg: .Some(pressed),
-            border_w: 1.0,
-            border: .Some(p.border),
-            color: .Some(p.text),
-            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
-            text_trim: .Cap,
-            corners: .Capsule,
-            pad: ui.Insets.xy(16.0, 10.0),
-            overlay: true,
-            blocks_input: false,
-        },
-    }
-}
-
 /// Primary CTA button: bold solid `accent` capsule with optical cap-trim centering.
 pub fn primary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
     let hover = ui.Color.over_srgb(p.accent, p.accent_fg, 0.08)
@@ -268,18 +228,36 @@ pub fn primary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
     }
 }
 
+/// Opaque muted primary button when a form lacks required input (zero bleed-through over scroll).
+pub fn disabled_primary_button_style(p: Palette, overlay: bool) -> ui.Style {
+    let bg = ui.Color.over_srgb(p.surface_elevated, p.accent, 0.16)
+    ui.Style {
+        bg: .Some(bg),
+        border_w: 1.0,
+        border: .Some(p.border),
+        color: .Some(p.muted),
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+        text_trim: .Cap,
+        corners: .Capsule,
+        pad: ui.Insets.xy(20.0, 12.0),
+        overlay,
+        blocks_input: false,
+    }
+}
+
 /// Prominent floating bottom `+ New Key` control:
 /// - iOS: Liquid Glass prominent tinted capsule (`overlay: true` + `frost` + `GlassRim`).
 /// - Android: Material 3 Expressive vibrant solid `accent` Extended FAB (`20dp` rounded + shadow).
 pub fn fab_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
     let shadow_alpha: f32 = if mode is .Dark { 0.42 } else { 0.22 }
+    let ios_border = if mode is .Dark { p.glass_rim } else { ui.Color.from_rgb(0xFFFFFFu32, 0.38) }
     match platform {
         .IosLiquidGlass => ui.Style {
             bg: .Some(p.accent.with_alpha(0.92)),
             hover_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.08)),
             pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.16)),
             border_w: 1.0,
-            border: .Some(p.glass_rim),
+            border: .Some(ios_border),
             color: .Some(p.accent_fg),
             font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
             text_trim: .Cap,
@@ -310,37 +288,17 @@ pub fn fab_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Sty
     }
 }
 
-/// Tonal secondary action capsule (Copy, Cancel, Biometrics).
-pub fn secondary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
-    let bg = match platform {
-        .IosLiquidGlass => p.surface_pill,
-        .AndroidMaterial3 => p.surface_pill,
-    }
-    let hover = ui.Color.over_srgb(bg, p.text, 0.06)
-    let pressed = ui.Color.over_srgb(bg, p.text, 0.12)
+/// Tonal secondary action capsule (Copy, Cancel).
+pub fn secondary_button_style(p: Palette) -> ui.Style {
+    let hover = ui.Color.over_srgb(p.surface_pill, p.text, 0.06)
+    let pressed = ui.Color.over_srgb(p.surface_pill, p.text, 0.12)
     ui.Style {
-        bg: .Some(bg),
+        bg: .Some(p.surface_pill),
         hover_bg: .Some(hover),
         pressed_bg: .Some(pressed),
         border_w: 1.0,
         border: .Some(p.border),
         color: .Some(p.text),
-        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
-        text_trim: .Cap,
-        corners: .Capsule,
-        pad: ui.Insets.xy(16.0, 10.0),
-    }
-}
-
-/// Tonal soft-danger capsule (used for secondary danger triggers).
-pub fn danger_button_style(p: Palette) -> ui.Style {
-    ui.Style {
-        bg: .Some(p.danger_soft),
-        hover_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.10)),
-        pressed_bg: .Some(ui.Color.over_srgb(p.danger_soft, p.danger, 0.20)),
-        border_w: 1.0,
-        border: .Some(p.danger.with_alpha(0.32)),
-        color: .Some(p.danger),
         font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
         text_trim: .Cap,
         corners: .Capsule,
@@ -359,19 +317,20 @@ pub fn danger_solid_button_style(p: Palette, enabled: bool, overlay: bool) -> ui
             font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
             text_trim: .Cap,
             corners: .Capsule,
-            pad: ui.Insets.xy(18.0, 12.0),
+            pad: ui.Insets.xy(16.0, 12.0),
             overlay,
         }
     } else {
+        let muted_danger = ui.Color.over_srgb(p.surface_elevated, p.danger, 0.14)
         ui.Style {
-            bg: .Some(p.danger_soft),
+            bg: .Some(muted_danger),
             border_w: 1.0,
-            border: .Some(p.danger.with_alpha(0.22)),
-            color: .Some(p.danger.with_alpha(0.55)),
+            border: .Some(p.danger.with_alpha(0.24)),
+            color: .Some(p.danger.with_alpha(0.60)),
             font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
             text_trim: .Cap,
             corners: .Capsule,
-            pad: ui.Insets.xy(18.0, 12.0),
+            pad: ui.Insets.xy(16.0, 12.0),
             overlay,
         }
     }
@@ -395,11 +354,11 @@ pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style
             border_w: 1.5,
             border: .Some(p.accent),
             color: .Some(p.accent),
-            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD),
             text_trim: .Cap,
             radius,
             corners,
-            pad: ui.Insets.xy(13.0, 8.0),
+            pad: ui.Insets.xy(12.0, 8.0),
             animate: true,
         }
     } else {
@@ -410,17 +369,17 @@ pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style
             border_w: 1.0,
             border: .Some(p.border),
             color: .Some(p.text_secondary),
-            font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM),
             text_trim: .Cap,
             radius,
             corners,
-            pad: ui.Insets.xy(13.0, 8.0),
+            pad: ui.Insets.xy(12.0, 8.0),
             animate: true,
         }
     }
 }
 
-/// Compact circular row action button (`36x36pt`) for zero-noise Copy / Share / Delete icons.
+/// Compact circular row action button (`38x38pt`) for zero-noise Copy / Share / Delete icons.
 pub fn row_icon_btn_style(bg: ui.Color, border: ui.Color, hover: ui.Color, pressed: ui.Color) -> ui.Style {
     ui.Style {
         bg: .Some(bg),
@@ -432,7 +391,7 @@ pub fn row_icon_btn_style(bg: ui.Color, border: ui.Color, hover: ui.Color, press
     }
 }
 
-/// Concentric text input field (`14pt` Squircle on iOS = `26 - 12`; `16dp` Rounded on Android).
+/// Concentric text input field (`14pt` Squircle on iOS = `26 - 12`; `16dp` Rounded on Android = `28 - 12`).
 pub fn field_style(p: Palette, platform: PlatformStyle, overlay: bool) -> ui.Style {
     let corners = match platform {
         .IosLiquidGlass => ui.CornerShape.Squircle,
@@ -460,8 +419,8 @@ pub fn field_style(p: Palette, platform: PlatformStyle, overlay: bool) -> ui.Sty
 
 /// Floating zero-layout-shift feedback toast (Liquid Glass capsule on iOS, tonal elevated pill on M3).
 pub fn toast_style(p: Palette, platform: PlatformStyle, mode: ThemeMode, is_error: bool) -> ui.Style {
-    let border_c = if is_error { p.danger.with_alpha(0.45) } else { p.glass_rim }
-    let m3_border = if is_error { p.danger.with_alpha(0.45) } else { p.border }
+    let border_c = if is_error { p.danger.with_alpha(0.55) } else { p.glass_rim }
+    let m3_border = if is_error { p.danger.with_alpha(0.55) } else { p.border }
     let m3_shadow: f32 = if mode is .Dark { 0.42 } else { 0.16 }
     match platform {
         .IosLiquidGlass => ui.Style {
@@ -495,9 +454,9 @@ pub fn toast_style(p: Palette, platform: PlatformStyle, mode: ThemeMode, is_erro
     }
 }
 
-/// Modal backdrop scrim blocking clicks/focus beneath destructive confirmation dialogs.
+/// Single-layer modal backdrop scrim (calibrated so iOS Liquid Glass frost still refracts cleanly).
 pub fn modal_scrim_style(mode: ThemeMode) -> ui.Style {
-    let alpha: f32 = if mode is .Dark { 0.62 } else { 0.36 }
+    let alpha: f32 = if mode is .Dark { 0.48 } else { 0.30 }
     ui.Style {
         bg: .Some(ui.Color.from_rgb(0x040308u32, alpha)),
         overlay: true,
@@ -519,7 +478,7 @@ pub fn modal_panel_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -
             border: .Some(p.glass_rim),
             radius: 32.0,
             corners: .Squircle,
-            pad: ui.Insets.all(20.0),
+            pad: ui.Insets.all(18.0),
             overlay: true,
             blocks_input: true,
             frost: 0.94,
@@ -534,7 +493,7 @@ pub fn modal_panel_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -
             border: .Some(p.danger.with_alpha(0.28)),
             radius: 28.0,
             corners: .Rounded,
-            pad: ui.Insets.all(22.0),
+            pad: ui.Insets.all(20.0),
             overlay: true,
             blocks_input: true,
             shadow_blur: 28.0,
