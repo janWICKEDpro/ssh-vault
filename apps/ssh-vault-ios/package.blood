@@ -8,7 +8,7 @@ Package {
     deps: [
         Dep { name: "vault" },
         Dep { name: "vault.platform" },
-        Dep { name: "vault.ui", allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "vault.ui" },
         Dep {
             name: "ui"
             source: .Blood
