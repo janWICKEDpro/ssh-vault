@@ -91,9 +91,13 @@ class VaultPlatformBridge(
         val trimmed = jsonText.trim()
         if (trimmed.isEmpty()) return
 
-        // Unit variants in Blood `@derive(std.Json)` serialize as JSON strings (`"HapticSuccess"`).
+        // Unit variants in Blood `@derive(std.Json)` serialize as JSON strings.
         if (trimmed == "\"HapticSuccess\"") {
             performSuccessHaptic()
+            return
+        }
+        if (trimmed == "\"DeleteVaultEnvelope\"") {
+            deleteEnvelopeSecurely()
             return
         }
 
@@ -146,8 +150,35 @@ class VaultPlatformBridge(
             return
         }
 
+        if (root.has("DeleteVaultEnvelope")) {
+            deleteEnvelopeSecurely()
+            return
+        }
+
         if (root.has("HapticSuccess")) {
             performSuccessHaptic()
+        }
+    }
+
+    fun deleteEnvelopeSecurely() {
+        val targets = listOf(vaultFile, File(activity.filesDir, "$VAULT_FILENAME.tmp"))
+        for (target in targets) {
+            if (!target.exists() || !target.isFile) continue
+            try {
+                val len = target.length().coerceAtMost(4L * 1024L * 1024L).toInt()
+                if (len > 0) {
+                    FileOutputStream(target).use { stream ->
+                        stream.write(ByteArray(len))
+                        stream.flush()
+                        stream.fd.sync()
+                    }
+                }
+            } catch (err: Exception) {
+                Log.w(TAG, "Best-effort zero overwrite failed for ${target.name}", err)
+            }
+            if (!target.delete()) {
+                Log.w(TAG, "Unable to delete ${target.name}")
+            }
         }
     }
 

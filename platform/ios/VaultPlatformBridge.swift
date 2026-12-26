@@ -87,10 +87,17 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
             return
         }
 
-        // Blood `@derive(std.Json)` encodes unit enum variants (e.g. `Action.HapticSuccess`)
-        // as a bare JSON string `"HapticSuccess"`.
-        if let unitVariant = rawJSON as? String, unitVariant == "HapticSuccess" {
-            triggerSuccessHaptic()
+        // Blood `@derive(std.Json)` encodes unit enum variants (`Action.HapticSuccess`,
+        // `Action.DeleteVaultEnvelope`) as bare JSON strings.
+        if let unitVariant = rawJSON as? String {
+            switch unitVariant {
+            case "HapticSuccess":
+                triggerSuccessHaptic()
+            case "DeleteVaultEnvelope":
+                deleteVaultEnvelope()
+            default:
+                break
+            }
             return
         }
 
@@ -124,6 +131,11 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
             return
         }
 
+        if obj["DeleteVaultEnvelope"] != nil {
+            deleteVaultEnvelope()
+            return
+        }
+
         if obj["HapticSuccess"] != nil {
             triggerSuccessHaptic()
         }
@@ -154,6 +166,19 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
             attributes: [.protectionKey: FileProtectionType.complete]
         )
         try? raw.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
+    }
+
+    /// Overwrites and deletes `keys.sshvault` from Application Support after destructive vault reset.
+    private func deleteVaultEnvelope() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: vaultFileURL.path) else { return }
+        if let attrs = try? fm.attributesOfItem(atPath: vaultFileURL.path),
+           let size = (attrs[.size] as? NSNumber)?.intValue,
+           size > 0 {
+            let zeros = Data(repeating: 0, count: min(size, 4 * 1024 * 1024))
+            try? zeros.write(to: vaultFileURL, options: [.completeFileProtection])
+        }
+        try? fm.removeItem(at: vaultFileURL)
     }
 
     private func requestBiometricUnlock(reason: String) {

@@ -268,9 +268,9 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MainActivity"
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val KEY_SNAPSHOT = "dev.sshvault.snapshot"
-        private const val COLOR_OBSIDIAN_BG = 0xFF0B0D11.toInt()
-        private const val COLOR_OBSIDIAN_TEXT = 0xFFF3F5F8.toInt()
-        private const val COLOR_PORCELAIN_BG = 0xFFF4F6F9.toInt()
-        private const val COLOR_PORCELAIN_TEXT = 0xFF111827.toInt()
+        private const val COLOR_OBSIDIAN_BG = 0xFF0C0813.toInt()
+        private const val COLOR_OBSIDIAN_TEXT = 0xFFF8F3FC.toInt()
+        private const val COLOR_PORCELAIN_BG = 0xFFECEFF8.toInt()
+        private const val COLOR_PORCELAIN_TEXT = 0xFF0D1426.toInt()
     }
 }
