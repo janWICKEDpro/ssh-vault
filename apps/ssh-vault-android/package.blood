@@ -1,6 +1,7 @@
 /// Android shared library entry (`ssh-vault-android`) implementing the `AndroidApp.h` C23 ABI
 /// over `ui.android.Surface` and exporting the native Kotlin/JNI bridge for Copy, Share Sheet,
-/// and encrypted vault persistence. Cross-compiles via `--target android-arm64 --emit cdylib`.
+/// Material 3 system theme sync, and encrypted vault persistence. Cross-compiles via
+/// `--target android-arm64 --emit cdylib`.
 Package {
     name: "ssh-vault-android"
     caps: [.Clock, .Random]
@@ -20,10 +21,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "blood_android_open",
-            "blood_android_close",
-            "blood_android_event",
-            "blood_android_snapshot",
+            "blood_android_*",
             "blood_vault_poll_action",
             "blood_vault_load_envelope",
         ]

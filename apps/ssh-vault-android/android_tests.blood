@@ -1,12 +1,112 @@
-/// Tests for the Android C23 ABI surface lifecycle, snapshot round-trip, and action bridge.
+/// Tests for the Android Material 3 C23 ABI surface lifecycle, system theme sync,
+/// edge-to-edge `EV_EDGES` insets, snapshot round-trip, and vault action bridge.
 namespace ssh_vault_android_tests
 
-test "Android session handle opens, loads encrypted vault, snapshots safely, and closes cleanly" {
+test "Android session opens in Material 3 Dark mode, syncs system theme, and persists across snapshot" {
+    let empty: [u8; 0] = []
+    let h = ssh_vault_android.blood_android_open(empty)
+    assert h != 0u64
+
+    // Fresh Android sessions start in Material 3 Dark mode (Obsidian).
+    assert ssh_vault_android.blood_android_is_dark(h)
+    assert !ssh_vault_android.blood_android_set_system_theme(h, true)
+
+    // Switching system appearance to Light flips mode and marks state dirty.
+    assert ssh_vault_android.blood_android_set_system_theme(h, false)
+    assert !ssh_vault_android.blood_android_is_dark(h)
+    assert !ssh_vault_android.blood_android_set_system_theme(h, false)
+
+    // Snapshot captures the Light theme selection and restores it on reopen.
+    let zero_buf: [u8; 0] = []
+    let need = ssh_vault_android.blood_android_snapshot(h, mut zero_buf)
+    assert need > 0u64
+    let snap: Vec<u8> = Vec.filled(need, 0u8)
+    let slice = snap.items.slice_mut(0u64, need)
+    assert ssh_vault_android.blood_android_snapshot(h, mut slice) == need
+
+    let h2 = ssh_vault_android.blood_android_open(snap.view_of())
+    assert h2 != 0u64 && h2 != h
+    assert !ssh_vault_android.blood_android_is_dark(h2)
+
+    // Flipping back to Dark succeeds on the reopened handle.
+    assert ssh_vault_android.blood_android_set_system_theme(h2, true)
+    assert ssh_vault_android.blood_android_is_dark(h2)
+
+    // Invalid handles fail safely.
+    assert !ssh_vault_android.blood_android_is_dark(0u64)
+    assert !ssh_vault_android.blood_android_set_system_theme(0u64, false)
+
+    assert ssh_vault_android.blood_android_close(h)
+    assert !ssh_vault_android.blood_android_close(h)
+    assert !ssh_vault_android.blood_android_is_dark(h)
+    assert ssh_vault_android.blood_android_close(h2)
+}
+
+test "Android EV_EDGES 64-byte payload updates safe insets cleanly" {
+    let empty: [u8; 0] = []
+    let h = ssh_vault_android.blood_android_open(empty)
+    assert h != 0u64
+
+    // Encode status bar top (48 dp), navigation bar bottom (32 dp), cutout left (12 dp),
+    // and IME bottom (280 dp) in 1/16 dp little-endian u32s.
+    let edges_buf: [u8; 64] = [0u8; 64]
+    std.bytes.store_u32_le_slice(mut edges_buf, 4u64, 768u32)
+    std.bytes.store_u32_le_slice(mut edges_buf, 28u64, 512u32)
+    std.bytes.store_u32_le_slice(mut edges_buf, 32u64, 192u32)
+    std.bytes.store_u32_le_slice(mut edges_buf, 60u64, 4480u32)
+
+    let .Some(decoded) = ui.android.Edges.decode(edges_buf) else {
+        assert false
+        let _ = ssh_vault_android.blood_android_close(h)
+        return
+    }
+    assert decoded.combined() == ui.android.Insets {
+        left: 12.0,
+        top: 48.0,
+        right: 0.0,
+        bottom: 280.0,
+    }
+
+    let flags = ssh_vault_android.blood_android_event(
+        h,
+        ui.android.EV_EDGES,
+        0u32,
+        1000i32,
+        0i32,
+        1_000_000u64,
+        false,
+        edges_buf,
+    )
+    assert (flags & ui.android.REQ_WANTS_FRAME) != 0u32
+    assert (flags & ui.android.REQ_BACK) == 0u32
+
+    // Malformed payloads are ignored safely without trapping.
+    let short_buf: [u8; 16] = [0u8; 16]
+    let short_flags = ssh_vault_android.blood_android_event(
+        h,
+        ui.android.EV_EDGES,
+        0u32,
+        1000i32,
+        0i32,
+        2_000_000u64,
+        false,
+        short_buf,
+    )
+    assert (short_flags & ui.android.REQ_BACK) == 0u32
+    assert ssh_vault_android.blood_android_close(h)
+}
+
+test "Android session loads encrypted vault envelope and polls action queue cleanly" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
         let empty: [u8; 0] = []
         let h = ssh_vault_android.blood_android_open(empty)
         assert h != 0u64
 
+        // Corrupt bytes are rejected before touching session state.
+        let bogus: [u8; 4] = [0x01u8, 0x02u8, 0x03u8, 0x04u8]
+        assert !ssh_vault_android.blood_vault_load_envelope(h, bogus)
+
+        // Valid sealed SSHV envelope loads cleanly and round-trips through snapshot.
         let doc = vault.Document.empty(1_700_000_000i64)?
         let pass = std.bytes.of_str("android-test-pass")
         let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
@@ -19,7 +119,9 @@ test "Android session handle opens, loads encrypted vault, snapshots safely, and
         let slice = snap.items.slice_mut(0u64, need)
         assert ssh_vault_android.blood_android_snapshot(h, mut slice) == need
 
+        // Action queue starts idle and invalid handles report 0 bytes.
         assert ssh_vault_android.blood_vault_poll_action(h, mut zero_buf) == 0u64
+        assert ssh_vault_android.blood_vault_poll_action(0u64, mut zero_buf) == 0u64
 
         let h2 = ssh_vault_android.blood_android_open(snap.view_of())
         assert h2 != 0u64 && h2 != h
