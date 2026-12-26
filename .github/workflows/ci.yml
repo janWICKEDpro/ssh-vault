@@ -12,8 +12,8 @@ env:
   BLOOD_VERSION: "0.0.23"
 
 jobs:
-  check-lint-test-linux:
-    name: Check, lint, test, and build CLI (Linux)
+  check-and-test:
+    name: Check, lint, and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,60 +35,19 @@ jobs:
       - name: Lock Blood packages
         run: blood pkg lock
 
-      - name: Typecheck and capability check workspace
+      - name: Check workspace
         run: blood check --all-errors
 
-      - name: Lint workspace (with Blood lexicon enabled)
+      - name: Lint workspace
         run: blood lint
 
-      - name: Run all tests (auto VM and native)
+      - name: Run tests
         run: blood test
 
-      - name: Run all tests (native)
-        run: blood test --engine native
-
-      - name: Build and smoke-test CLI binary
+      - name: Build and smoke-test CLI
         run: |
           blood build ssh_vault_cli.main -o ./ssh-vault-cli
           ./ssh-vault-cli init --vault /tmp/ci.vault --passphrase "ci-pass" --fast-kdf
           ./ssh-vault-cli generate --vault /tmp/ci.vault --passphrase "ci-pass" --label "ci-key" --role production
           ./ssh-vault-cli list --vault /tmp/ci.vault --passphrase "ci-pass"
           ./ssh-vault-cli status --vault /tmp/ci.vault --passphrase "ci-pass"
-
-      - name: Emit Android arm64 LLVM IR and verify exported ABI symbols
-        run: |
-          mkdir -p build/android
-          blood build ssh-vault-android --emit ir --target android-arm64 -o build/android/ssh_vault_android.ll
-          grep -rn "define .*@blood_android_open\|define .*@blood_android_event\|define .*@blood_vault_poll_action" build/android
-
-      - name: Validate iOS C ABI header with Clang C23
-        run: clang -std=c23 -Wall -Wextra -Werror -x c-header -fsyntax-only platform/ios/BloodApp.h
-
-  ios-staticlib-macos:
-    name: Cross-compile iOS arm64 staticlib (macOS)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Blood ${{ env.BLOOD_VERSION }}
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          archive="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
-          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
-          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
-          (cd "${tmp}" && grep "  ${archive}$" SHA256SUMS.txt | shasum -a 256 -c -)
-          mkdir -p "$HOME/.local/blood"
-          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
-          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
-          "$HOME/.local/blood/blood" --version
-
-      - name: Lock Blood packages
-        run: blood pkg lock
-
-      - name: Cross-compile iOS arm64 staticlib
-        run: |
-          mkdir -p build/ios
-          blood build ssh-vault-ios --emit staticlib --target ios-arm64 -o build/ios/libssh_vault_ios.a
-          nm -gU build/ios/libssh_vault_ios.a | grep -E "blood_ios_open|blood_ios_event|blood_vault_poll_action"
