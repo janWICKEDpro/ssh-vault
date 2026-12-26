@@ -1,5 +1,6 @@
 package dev.sshvault
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,6 +18,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -60,18 +62,23 @@ class VaultPlatformBridge(
             stream.fd.sync()
         }
         try {
-            Files.move(
-                tmp.toPath(),
-                vaultFile.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(
-                tmp.toPath(),
-                vaultFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    vaultFile.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(),
+                    vaultFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+            }
+        } catch (err: Exception) {
+            tmp.delete()
+            throw err
         }
     }
 
@@ -108,8 +115,7 @@ class VaultPlatformBridge(
             return
         }
 
-        if (root.has("CopyPublicKey")) {
-            val payload = root.getJSONObject("CopyPublicKey")
+        root.optJSONObject("CopyPublicKey")?.let { payload ->
             val label = payload.optString("label", "SSH Public Key")
             val pubLine = payload.optString("public_key_line", "")
             if (pubLine.isNotEmpty()) {
@@ -118,8 +124,7 @@ class VaultPlatformBridge(
             return
         }
 
-        if (root.has("SharePublicKey")) {
-            val payload = root.getJSONObject("SharePublicKey")
+        root.optJSONObject("SharePublicKey")?.let { payload ->
             val label = payload.optString("label", "SSH Public Key")
             val role = payload.optString("role_label", "")
             val pubLine = payload.optString("public_key_line", "")
@@ -129,8 +134,7 @@ class VaultPlatformBridge(
             return
         }
 
-        if (root.has("SaveVaultEnvelope")) {
-            val payload = root.getJSONObject("SaveVaultEnvelope")
+        root.optJSONObject("SaveVaultEnvelope")?.let { payload ->
             val b64 = payload.optString("envelope_b64", "")
             if (b64.isNotEmpty()) {
                 try {
@@ -143,8 +147,7 @@ class VaultPlatformBridge(
             return
         }
 
-        if (root.has("RequestBiometricUnlock")) {
-            val payload = root.getJSONObject("RequestBiometricUnlock")
+        root.optJSONObject("RequestBiometricUnlock")?.let { payload ->
             val reason = payload.optString("reason", "Unlock your SSH key vault")
             requestBiometricUnlock(reason)
             return
@@ -162,15 +165,22 @@ class VaultPlatformBridge(
 
     fun deleteEnvelopeSecurely() {
         val targets = listOf(vaultFile, File(activity.filesDir, "$VAULT_FILENAME.tmp"))
+        val zeros = ByteArray(64 * 1024)
+        var allRemoved = true
         for (target in targets) {
             if (!target.exists() || !target.isFile) continue
             try {
-                val len = target.length().coerceAtMost(4L * 1024L * 1024L).toInt()
-                if (len > 0) {
-                    FileOutputStream(target).use { stream ->
-                        stream.write(ByteArray(len))
-                        stream.flush()
-                        stream.fd.sync()
+                val len = target.length()
+                if (len > 0L) {
+                    RandomAccessFile(target, "rws").use { raf ->
+                        raf.seek(0L)
+                        var remaining = len
+                        while (remaining > 0L) {
+                            val n = remaining.coerceAtMost(zeros.size.toLong()).toInt()
+                            raf.write(zeros, 0, n)
+                            remaining -= n.toLong()
+                        }
+                        raf.setLength(0L)
                     }
                 }
             } catch (err: Exception) {
@@ -178,7 +188,11 @@ class VaultPlatformBridge(
             }
             if (!target.delete()) {
                 Log.w(TAG, "Unable to delete ${target.name}")
+                allRemoved = false
             }
+        }
+        if (allRemoved) {
+            performWarningHaptic()
         }
     }
 
@@ -195,13 +209,27 @@ class VaultPlatformBridge(
             putExtra(Intent.EXTRA_TEXT, publicKeyLine)
         }
         val chooser = Intent.createChooser(sendIntent, "Share SSH Public Key")
-        activity.startActivity(chooser)
+        try {
+            activity.startActivity(chooser)
+        } catch (err: ActivityNotFoundException) {
+            Log.w(TAG, "No share handler available on device", err)
+        }
     }
 
     private fun performSuccessHaptic() {
         val target = hapticView ?: activity.window?.decorView ?: return
         val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        target.performHapticFeedback(constant)
+    }
+
+    private fun performWarningHaptic() {
+        val target = hapticView ?: activity.window?.decorView ?: return
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
         } else {
             HapticFeedbackConstants.LONG_PRESS
         }

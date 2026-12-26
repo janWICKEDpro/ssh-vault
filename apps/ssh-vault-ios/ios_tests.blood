@@ -29,7 +29,9 @@ test "iOS session handle opens, loads encrypted vault, snapshots safely, and clo
 
         let snap_text = std.text.from_utf8_slice(snap.view_of())?
         let decoded = std.json.decode<vault.ui.Snapshot>(snap_text)?
-        assert !decoded.sealed_envelope_b64.is_empty()
+        assert decoded.theme_choice.mode is .Dark
+        // Snapshot intentionally never duplicates encrypted vault bytes (`keys.sshvault` is sole source).
+        assert !snap_text.contains("SSHV")
 
         // No actions queued yet; invalid handle also returns 0.
         assert ssh_vault_ios.blood_vault_poll_action(h, mut zero_buf) == 0u64

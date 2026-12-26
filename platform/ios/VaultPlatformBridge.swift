@@ -60,14 +60,16 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
         }
     }
 
-    func drainActions(from handle: UInt64) {
+    func drainActions(from handle: UInt64, maxBatch: Int = 64) {
         guard handle != 0 else { return }
+        let maxPayloadBytes: UInt64 = 16 * 1024 * 1024
         var buffer = [UInt8](repeating: 0, count: 4096)
-        while true {
+        var processed = 0
+        while processed < maxBatch {
             var needed = buffer.withUnsafeMutableBufferPointer { buf in
                 blood_vault_poll_action(handle, buf.baseAddress, buf.count)
             }
-            if needed == 0 { break }
+            if needed == 0 || needed > maxPayloadBytes { break }
             if needed > UInt64(buffer.count) {
                 buffer = [UInt8](repeating: 0, count: Int(needed))
                 needed = buffer.withUnsafeMutableBufferPointer { buf in
@@ -77,6 +79,7 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
             }
             let payload = Data(buffer.prefix(Int(needed)))
             handleActionJSON(payload)
+            processed += 1
         }
     }
 
@@ -160,25 +163,53 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
 
     private func saveVaultEnvelope(_ raw: Data) {
         let dir = vaultFileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true,
-            attributes: [.protectionKey: FileProtectionType.complete]
-        )
-        try? raw.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
+        do {
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.complete]
+            )
+            try raw.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
+        } catch {
+            NSLog("SSH Vault iOS: failed to save encrypted vault: %@", error.localizedDescription)
+        }
     }
 
-    /// Overwrites and deletes `keys.sshvault` from Application Support after destructive vault reset.
+    /// Chunk-overwrites in place, truncates, and removes `keys.sshvault` from Application Support
+    /// after destructive vault reset, emitting a warning haptic once removal succeeds.
     private func deleteVaultEnvelope() {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: vaultFileURL.path) else { return }
-        if let attrs = try? fm.attributesOfItem(atPath: vaultFileURL.path),
-           let size = (attrs[.size] as? NSNumber)?.intValue,
-           size > 0 {
-            let zeros = Data(repeating: 0, count: min(size, 4 * 1024 * 1024))
-            try? zeros.write(to: vaultFileURL, options: [.completeFileProtection])
+        guard fm.fileExists(atPath: vaultFileURL.path) else {
+            triggerWarningHaptic()
+            return
         }
-        try? fm.removeItem(at: vaultFileURL)
+        do {
+            let attrs = try fm.attributesOfItem(atPath: vaultFileURL.path)
+            let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+            if size > 0 {
+                let handle = try FileHandle(forWritingTo: vaultFileURL)
+                defer { try? handle.close() }
+                let chunkSize = 64 * 1024
+                let zeros = Data(repeating: 0, count: chunkSize)
+                var remaining = size
+                try handle.seek(toOffset: 0)
+                while remaining > 0 {
+                    let n = Int(min(remaining, UInt64(chunkSize)))
+                    try handle.write(contentsOf: n == chunkSize ? zeros : zeros.prefix(n))
+                    remaining -= UInt64(n)
+                }
+                try handle.synchronize()
+                try handle.truncate(atOffset: 0)
+            }
+        } catch {
+            NSLog("SSH Vault iOS: best-effort zero overwrite failed: %@", error.localizedDescription)
+        }
+        do {
+            try fm.removeItem(at: vaultFileURL)
+            triggerWarningHaptic()
+        } catch {
+            NSLog("SSH Vault iOS: failed to delete vault file: %@", error.localizedDescription)
+        }
     }
 
     private func requestBiometricUnlock(reason: String) {
@@ -198,5 +229,10 @@ final class VaultPlatformBridge: NSObject, VaultActionDelegate {
     private func triggerSuccessHaptic() {
         hapticGenerator.prepare()
         hapticGenerator.notificationOccurred(.success)
+    }
+
+    private func triggerWarningHaptic() {
+        hapticGenerator.prepare()
+        hapticGenerator.notificationOccurred(.warning)
     }
 }

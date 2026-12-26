@@ -4,7 +4,8 @@ namespace vault.ui_tests
 
 priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
     let cmds = ui.Cmds.new<vault.ui.Msg>()
-    let _ = vault.ui.apply(mut m, move msg, move cmds)
+    let _ = vault.ui.on(mut m, move msg, move cmds)
+    let _ = vault.ui.flush_ops(mut m)
 }
 
 test "minimalist mobile journey: create vault, generate key by name, list, share, inline delete, and unlock" {
@@ -102,7 +103,7 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         apply_step(mut model, .SelectPlatformStyle(.IosLiquidGlass))
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
-        apply_step(mut model, .RequestInlineDelete(second_id.clone()))
+        apply_step(mut model, .PromptDelete(second_id.clone()))
         assert model.pending_delete_id == .Some(second_id.clone())
         let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
 
@@ -111,13 +112,18 @@ test "minimalist mobile journey: create vault, generate key by name, list, share
         assert doc3.keys.len() == 1u64
         assert doc3.keys[0u64].label == "macbook-pro"
 
-        // 6. Lock and re-open from snapshot; verify passphrase never leaks into snapshot.
+        // 7. Lock and re-open from snapshot + persisted envelope bytes; verify passphrase never leaks.
+        let saved_b64 = model.sealed_envelope_b64.clone()
+        let saved_raw = std.enc.base64_decode_vec(std.bytes.of_str(saved_b64).view_of(), .Standard)?
         let snap = model.to_snapshot_bytes()
         let snap_text = std.text.from_utf8(snap.clone())?
         assert !snap_text.contains("correct horse battery staple")
+        assert !snap_text.contains("SSHV")
 
         let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
         assert !restored.is_unlocked()
+        assert !restored.has_existing_vault()
+        assert restored.load_envelope_bytes(saved_raw.view_of())
         assert restored.has_existing_vault()
         apply_step(mut restored, .PassphraseChanged("correct horse battery staple"))
         apply_step(mut restored, .UnlockOrCreateVault)

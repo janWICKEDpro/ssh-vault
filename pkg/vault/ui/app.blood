@@ -3,13 +3,16 @@
 ///
 /// Screens:
 /// - `Locked`: minimal passphrase gate to create or unlock the encrypted device vault.
-/// - `Keys`: Tailscale/Rex-inspired grouped key list with direct Share, Copy, Delete, role
-///   filters, and a floating iOS Liquid Glass bar / Android Material 3 Extended FAB.
-/// - `Generate`: fast key generator where specifying a key name and clicking Generate creates
-///   an Ed25519 key in the encrypted vault (with optional role preset or custom role).
-/// - `Detail`: full OpenSSH public key preview, fingerprint, role reassignment, Share, and Delete.
-/// - `Appearance`: Light/Dark mode switcher with 3 curated themes per mode (6 total).
+/// - `Keys`: Tailscale/Rex-inspired key listing with 1-tap Share, Copy, Delete modal, smart role
+///   filters, and floating iOS Liquid Glass / Android Material 3 Expressive primary action.
+/// - `Generate`: fast key generator creating Ed25519 keys with optional role & comment.
+/// - `Detail`: full OpenSSH public key preview, fingerprint copy, role reassignment, and delete.
+/// - `Appearance`: Light/Dark switcher with 3 complementary themes per mode (6 total), Lock, and
+///   destructive Vault Reset.
 namespace vault.ui
+
+/// Auto-dismiss delay for floating status toasts (2.6 seconds).
+priv const TOAST_DURATION_MS: i64 = 2600i64
 
 /// Active mobile navigation screen.
 @derive(Eq, Show)
@@ -17,7 +20,7 @@ pub enum Screen {
     Locked,
     Keys,
     Generate,
-    Detail { key_id: str, confirm_delete: bool = false },
+    Detail { key_id: str },
     Appearance { return_to_keys: bool = false },
 }
 
@@ -28,12 +31,11 @@ pub enum RoleFilter {
     Only { role: vault.Role },
 }
 
-/// Messages emitted by buttons, text fields, chips, and platform chrome.
+/// Messages emitted by buttons, text fields, chips, timers, and platform chrome.
 @derive(Eq, Show)
 pub enum Msg {
     PassphraseChanged(str),
     UnlockOrCreateVault,
-    RequestBiometric,
     LockVault,
     OpenAppearance,
     CloseAppearance,
@@ -54,8 +56,6 @@ pub enum Msg {
     CopyPublicKey(str),
     CopyFingerprint(str),
     SharePublicKey(str),
-    RequestInlineDelete(str),
-    CancelInlineDelete,
     PromptDelete(str),
     CancelDelete,
     ConfirmDelete(str),
@@ -64,6 +64,7 @@ pub enum Msg {
     CancelResetVault,
     ConfirmResetVault,
     DismissBanner,
+    DismissBannerSeq(u64),
 }
 
 /// Deferred cryptographic or clock-dependent vault operation requested by pure `on` and
@@ -76,13 +77,13 @@ pub enum VaultOp {
     ConfirmDelete { key_id: str },
 }
 
-/// Serializable UI snapshot stored across mobile Activity/UIViewController lifecycle events.
-/// Never persists passphrases or plaintext secrets; only safe encrypted envelope bytes and
-/// appearance choices cross process snapshots.
+/// Serializable UI preferences snapshot stored across mobile lifecycle events.
+/// Never stores passphrases, plaintext keys, or encrypted vault bytes (`keys.sshvault` on
+/// device storage is the single source of truth for the encrypted envelope so resets cannot
+/// resurrect stale envelopes from UI snapshots).
 @derive(Eq, std.Json)
 pub struct Snapshot {
     pub theme_choice: ThemeChoice = ThemeChoice {},
-    pub sealed_envelope_b64: str = "",
 }
 
 /// Complete mobile application model shared identically by iOS and Android hosts.
@@ -92,16 +93,16 @@ pub struct Model {
     pub theme_choice: ThemeChoice = ThemeChoice {},
     pub insets: SafeInsets = SafeInsets {},
     pub kdf: vault.KdfConfig = vault.KdfConfig.mobile_default(),
-    /// Base64-encoded encrypted `SSHV` envelope synced with device storage.
+    /// Base64-encoded encrypted `SSHV` envelope mirrored from `keys.sshvault` on disk.
     pub sealed_envelope_b64: str = "",
     /// Loaded header and metadata document while unlocked (`.None` when locked).
     pub header: Option<vault.EnvelopeHeader> = .None,
     pub doc: Option<vault.Document> = .None,
-    /// Sync status badge (currently `LocalOnly`; ready for future remote sync sessions).
+    /// Sync status metadata (currently `LocalOnly`; ready for future remote sync sessions).
     pub sync_status: vault.sync.Status = vault.sync.Status {},
     /// Active role filter in the keys list.
     pub filter: RoleFilter = .All,
-    /// Optional key ID currently showing delete confirmation modal.
+    /// Optional key ID currently showing the destructive Delete Key confirmation modal.
     pub pending_delete_id: Option<str> = .None,
     /// Whether the destructive Reset Vault warning overlay is currently open.
     pub confirm_reset: bool = false,
@@ -109,18 +110,19 @@ pub struct Model {
     pub reset_confirm_input: str = "",
     /// Passphrase field input on the lock screen (cleared on unlock/lock/reset).
     pub passphrase_input: str = "",
-    /// Active passphrase kept strictly in-memory while unlocked so newly generated keys can
-    /// derive the per-key wrapping key and reseal the envelope; cleared on `LockVault`.
-    priv active_passphrase: str = "",
+    /// Active passphrase bytes kept strictly in-memory while unlocked and zeroized in-place
+    /// via `std.crypto.Wipe.wipe_in_place` on lock, reset, or session teardown.
+    priv active_passphrase: Vec<u8> = [],
     /// Draft fields for the Generate Key sheet.
     pub draft_label: str = "",
     pub draft_comment: str = "",
     pub draft_role: vault.Role = .Personal,
     pub draft_custom_role: str = "",
-    /// Inline status or error banner shown below the top bar.
+    /// Floating toast feedback message and generation sequence for auto-dismiss timers.
     pub banner: str = "",
     pub banner_is_error: bool = false,
-    /// Dirty flag read by mobile hosts to decide when to write a lifecycle snapshot.
+    pub banner_seq: u64 = 0u64,
+    /// Dirty flag read by mobile hosts to decide when to write UI preferences snapshot.
     pub snapshot_dirty: bool = false,
     /// Outbound platform actions drained by Swift (iOS) or Kotlin (Android).
     pub actions: vault.platform.ActionQueue = vault.platform.ActionQueue.new(),
@@ -131,11 +133,6 @@ pub struct Model {
 /// Creates a fresh locked [[Model]] configured for `platform` and `kdf`.
 pub fn Model.new_for(platform: PlatformStyle, kdf: vault.KdfConfig) -> Model {
     Model { platform, kdf }
-}
-
-/// Creates a fresh locked [[Model]] defaulting to `IosLiquidGlass`.
-pub fn Model.new(kdf: vault.KdfConfig) -> Model {
-    Model.new_for(.IosLiquidGlass, kdf)
 }
 
 /// Restores a locked [[Model]] for `platform` from a persisted JSON [[Snapshot]] buffer.
@@ -149,21 +146,12 @@ pub fn Model.from_snapshot_for(bytes: [u8], platform: PlatformStyle, kdf: vault.
         std.json.Bad { .. } => return m
     }
     m.theme_choice = snap.theme_choice
-    m.sealed_envelope_b64 = snap.sealed_envelope_b64
     m
 }
 
-/// Restores a locked [[Model]] from `bytes` using the default platform style.
-pub fn Model.from_snapshot_bytes(bytes: [u8], kdf: vault.KdfConfig) -> Model {
-    Model.from_snapshot_for(bytes, .IosLiquidGlass, kdf)
-}
-
-/// Serializes safe lifecycle state (never passphrases or plaintext keys) to UTF-8 JSON bytes.
+/// Serializes safe UI preferences (never passphrases or vault bytes) to UTF-8 JSON bytes.
 pub fn Model.to_snapshot_bytes(m: Model) -> Vec<u8> {
-    let snap = Snapshot {
-        theme_choice: m.theme_choice,
-        sealed_envelope_b64: m.sealed_envelope_b64.clone(),
-    }
+    let snap = Snapshot { theme_choice: m.theme_choice }
     std.bytes.of_str(std.json.encode(snap))
 }
 
@@ -194,13 +182,27 @@ pub fn Model.set_system_dark(mut m: Model, is_dark: bool) -> bool {
 }
 
 /// Loads raw encrypted `SSHV` vault bytes from device storage into a locked model.
+/// Refuses when already unlocked to prevent split-brain with live decrypted state.
 pub fn Model.load_envelope_bytes(mut m: Model, raw: [u8]) -> bool {
+    if m.is_unlocked() { return false }
     let _ = vault.parse_envelope_header(raw) catch {
         vault.Error { .. } => return false
     }
-    m.sealed_envelope_b64 = std.enc.base64_str(raw, .Standard)
-    m.snapshot_dirty = true
+    let encoded = std.enc.base64_str(raw, .Standard)
+    if m.sealed_envelope_b64 == encoded { return true }
+    m.sealed_envelope_b64 = encoded
     true
+}
+
+/// Volatile-wipes in-memory passphrase bytes and drops decrypted state (called on lock, reset,
+/// and native session teardown).
+pub fn Model.wipe_secrets(mut m: Model) {
+    std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
+    m.active_passphrase.clear()
+    m.passphrase_input = ""
+    m.doc = .None
+    m.header = .None
+    m.pending_ops.clear()
 }
 
 /// Whether the vault already has an encrypted envelope stored on this device.
@@ -247,14 +249,56 @@ pub fn Model.reset_confirmed(m: Model) -> bool {
     is_reset_phrase(m.reset_confirm_input)
 }
 
+priv fn clear_banner(mut m: Model) {
+    m.banner = ""
+    m.banner_is_error = false
+}
+
 priv fn set_notice(mut m: Model, text: str) {
+    m.banner_seq += 1u64
     m.banner = text.clone()
     m.banner_is_error = false
 }
 
+priv fn set_notice_timed(mut m: Model, text: str, mut cmds: ui.Cmds<Msg>) {
+    set_notice(mut m, text)
+    cmds.after(std.time.millis(TOAST_DURATION_MS), .DismissBannerSeq(m.banner_seq))
+}
+
 priv fn set_error(mut m: Model, text: str) {
+    m.banner_seq += 1u64
     m.banner = text.clone()
     m.banner_is_error = true
+}
+
+priv fn set_error_timed(mut m: Model, text: str, mut cmds: ui.Cmds<Msg>) {
+    set_error(mut m, text)
+    cmds.after(std.time.millis(TOAST_DURATION_MS), .DismissBannerSeq(m.banner_seq))
+}
+
+priv fn reconcile_filter(mut m: Model) {
+    let .Some(doc) = m.doc else {
+        m.filter = .All
+        return
+    }
+    let .Only { role } = m.filter else { return }
+    let has_match = false
+    let distinct = 0u64
+    let seen: Vec<vault.Role> = []
+    for k in doc.keys {
+        if k.role == role { has_match = true }
+        let dup = false
+        for r in seen {
+            if r == k.role { dup = true }
+        }
+        if !dup {
+            seen.push(k.role.clone())
+            distinct += 1u64
+        }
+    }
+    if !has_match || distinct < 2u64 {
+        m.filter = .All
+    }
 }
 
 priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Error } {
@@ -264,10 +308,7 @@ priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Erro
     let .Some(header) = m.header else {
         fail vault.Error.new(.VaultLocked, "vault header missing")
     }
-    let pass_bytes = std.bytes.of_str(m.active_passphrase)
-    defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
-
-    let master = vault.Crypto.derive_key(pass_bytes.view_of(), header.salt, header.kdf)?
+    let master = vault.Crypto.derive_key(m.active_passphrase.view_of(), header.salt, header.kdf)?
     defer std.crypto.Secret.wipe(move master)
 
     let fresh_nonce = vault.random_nonce()?
@@ -276,7 +317,6 @@ priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Erro
     m.header = .Some(vault.EnvelopeHeader { nonce: fresh_nonce, ..header })
     m.sealed_envelope_b64 = b64.clone()
     m.sync_status.record_local_change(doc.revision)
-    m.snapshot_dirty = true
     m.actions.push(.SaveVaultEnvelope { envelope_b64: b64 })
 }
 
@@ -308,6 +348,9 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .OpenAppearance => {
             let return_to_keys = m.is_unlocked()
             m.pending_delete_id = .None
+            m.confirm_reset = false
+            m.reset_confirm_input = ""
+            clear_banner(mut m)
             m.screen = .Appearance { return_to_keys }
         }
         .CloseAppearance => {
@@ -329,21 +372,18 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.platform = style
         }
         .DismissBanner => {
-            m.banner = ""
-            m.banner_is_error = false
+            clear_banner(mut m)
         }
-        .RequestBiometric => {
-            m.actions.push(.RequestBiometricUnlock { reason: "Unlock your SSH key vault" })
-            set_notice(mut m, "Biometric unlock requested")
+        .DismissBannerSeq(seq) => {
+            if m.banner_seq == seq {
+                clear_banner(mut m)
+            }
         }
         .UnlockOrCreateVault => {
             m.pending_ops.push(.UnlockOrCreate)
         }
         .LockVault => {
-            m.doc = .None
-            m.header = .None
-            m.active_passphrase = ""
-            m.passphrase_input = ""
+            m.wipe_secrets()
             m.draft_label = ""
             m.draft_comment = ""
             m.draft_custom_role = ""
@@ -351,9 +391,8 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.confirm_reset = false
             m.reset_confirm_input = ""
             m.filter = .All
-            m.pending_ops.clear()
             m.screen = .Locked
-            set_notice(mut m, "Vault locked")
+            set_notice_timed(mut m, "Vault locked", mut cmds)
         }
         .FilterRole(next_filter) => {
             m.filter = next_filter
@@ -366,12 +405,12 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.draft_role = .Personal
             m.draft_custom_role = ""
             m.pending_delete_id = .None
-            m.banner = ""
+            clear_banner(mut m)
             m.screen = .Generate
         }
         .CancelGenerate => {
-            m.screen = .Keys
-            m.banner = ""
+            m.screen = if m.is_unlocked() { .Keys } else { .Locked }
+            clear_banner(mut m)
         }
         .DraftLabelChanged(val) => {
             m.draft_label = val
@@ -392,21 +431,21 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .OpenDetail(key_id) => {
             if find_unlocked_key(m, key_id) is .Some(_) {
                 m.pending_delete_id = .None
-                m.screen = .Detail { key_id, confirm_delete: false }
-                m.banner = ""
+                m.screen = .Detail { key_id }
+                clear_banner(mut m)
             }
         }
         .BackToKeys => {
             m.pending_delete_id = .None
-            m.screen = .Keys
-            m.banner = ""
+            m.screen = if m.is_unlocked() { .Keys } else { .Locked }
+            clear_banner(mut m)
         }
         .ReassignRole { key_id, role } => {
             m.pending_ops.push(.ReassignRole { key_id, role })
         }
         .CopyPublicKey(key_id) => {
             let .Some(rec) = find_unlocked_key(m, key_id) else {
-                set_error(mut m, "Key not found")
+                set_error_timed(mut m, "Key not found", mut cmds)
                 return move cmds
             }
             m.actions.push(.CopyPublicKey {
@@ -414,11 +453,11 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 public_key_line: rec.public_key_line.clone(),
             })
             m.actions.push(.HapticSuccess)
-            set_notice(mut m, "Copied ${rec.label}")
+            set_notice_timed(mut m, "Copied ${rec.label}", mut cmds)
         }
         .CopyFingerprint(key_id) => {
             let .Some(rec) = find_unlocked_key(m, key_id) else {
-                set_error(mut m, "Key not found")
+                set_error_timed(mut m, "Key not found", mut cmds)
                 return move cmds
             }
             m.actions.push(.CopyPublicKey {
@@ -426,11 +465,11 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 public_key_line: rec.fingerprint.clone(),
             })
             m.actions.push(.HapticSuccess)
-            set_notice(mut m, "Copied fingerprint")
+            set_notice_timed(mut m, "Copied fingerprint", mut cmds)
         }
         .SharePublicKey(key_id) => {
             let .Some(rec) = find_unlocked_key(m, key_id) else {
-                set_error(mut m, "Key not found")
+                set_error_timed(mut m, "Key not found", mut cmds)
                 return move cmds
             }
             m.actions.push(.SharePublicKey {
@@ -439,25 +478,16 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 fingerprint: rec.fingerprint.clone(),
                 public_key_line: rec.public_key_line.clone(),
             })
-            set_notice(mut m, "Sharing ${rec.label}")
-        }
-        .RequestInlineDelete(key_id) => {
-            m.pending_delete_id = .Some(key_id)
-        }
-        .CancelInlineDelete => {
-            m.pending_delete_id = .None
         }
         .PromptDelete(key_id) => {
-            m.pending_delete_id = .Some(key_id.clone())
-            if m.screen is .Detail { .. } {
-                m.screen = .Detail { key_id, confirm_delete: true }
+            if find_unlocked_key(m, key_id) is .Some(_) {
+                m.pending_delete_id = .Some(key_id)
+                clear_banner(mut m)
             }
         }
         .CancelDelete => {
             m.pending_delete_id = .None
-            if m.screen is .Detail { key_id, .. } {
-                m.screen = .Detail { key_id: key_id.clone(), confirm_delete: false }
-            }
+            clear_banner(mut m)
         }
         .ConfirmDelete(key_id) => {
             m.pending_delete_id = .None
@@ -468,8 +498,7 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.pending_delete_id = .None
             m.confirm_reset = true
             m.reset_confirm_input = ""
-            m.banner = ""
-            m.banner_is_error = false
+            clear_banner(mut m)
         }
         .ResetConfirmChanged(val) => {
             m.reset_confirm_input = val
@@ -477,17 +506,15 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .CancelResetVault => {
             m.confirm_reset = false
             m.reset_confirm_input = ""
+            clear_banner(mut m)
         }
         .ConfirmResetVault => {
             if !m.confirm_reset || !m.reset_confirmed() {
-                set_error(mut m, "Type RESET to confirm")
+                set_error_timed(mut m, "Type RESET to confirm", mut cmds)
                 return move cmds
             }
-            m.doc = .None
-            m.header = .None
+            m.wipe_secrets()
             m.sealed_envelope_b64 = ""
-            m.active_passphrase = ""
-            m.passphrase_input = ""
             m.draft_label = ""
             m.draft_comment = ""
             m.draft_custom_role = ""
@@ -495,13 +522,13 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.confirm_reset = false
             m.reset_confirm_input = ""
             m.filter = .All
-            m.pending_ops.clear()
             m.sync_status = vault.sync.Status {}
             m.screen = .Locked
             m.snapshot_dirty = true
+            // Drop any stale queued SaveVaultEnvelope so DeleteVaultEnvelope is never raced.
+            m.actions.items.clear()
             m.actions.push(.DeleteVaultEnvelope)
-            m.actions.push(.HapticSuccess)
-            set_notice(mut m, "Vault erased")
+            set_notice_timed(mut m, "Vault erased", mut cmds)
         }
     }
     move cmds
@@ -523,12 +550,11 @@ priv fn run_vault_op(
 ) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
     match move op {
         .UnlockOrCreate => {
-            let pass = m.passphrase_input.clone()
-            if pass.is_empty() {
-                set_error(mut m, "Enter a vault passphrase first")
+            if m.passphrase_input.is_empty() {
+                set_error(mut m, "Enter a passphrase")
                 return
             }
-            let pass_bytes = std.bytes.of_str(pass)
+            let pass_bytes = std.bytes.of_str(m.passphrase_input)
             defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
 
             if m.has_existing_vault() {
@@ -547,12 +573,13 @@ priv fn run_vault_op(
                         return
                     }
                 }
+                std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
+                m.active_passphrase = pass_bytes.clone()
                 m.doc = .Some(opened.0)
                 m.header = .Some(opened.1)
-                m.active_passphrase = pass
                 m.passphrase_input = ""
                 m.screen = .Keys
-                set_notice(mut m, "Vault unlocked")
+                clear_banner(mut m)
             } else {
                 let now_sec = std.time.wall_ns() / 1_000_000_000i64
                 let created = try {
@@ -567,21 +594,21 @@ priv fn run_vault_op(
                     }
                 }
                 let b64 = std.enc.base64_str(created.2.view_of(), .Standard)
+                std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
+                m.active_passphrase = pass_bytes.clone()
                 m.doc = .Some(created.0)
                 m.header = .Some(created.1)
                 m.sealed_envelope_b64 = b64.clone()
-                m.active_passphrase = pass
                 m.passphrase_input = ""
                 m.screen = .Keys
-                m.snapshot_dirty = true
                 m.actions.push(.SaveVaultEnvelope { envelope_b64: b64 })
                 m.actions.push(.HapticSuccess)
-                set_notice(mut m, "Encrypted vault created")
+                clear_banner(mut m)
             }
         }
         .GenerateKey => {
             let .Some(doc) = std.mem.replace(mut m.doc, .None) else {
-                set_error(mut m, "Unlock the vault before generating a key")
+                set_error(mut m, "Unlock the vault first")
                 return
             }
             let .Some(header) = m.header else {
@@ -598,13 +625,11 @@ priv fn run_vault_op(
                     return
                 }
             }
-            let pass_bytes = std.bytes.of_str(m.active_passphrase)
-            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
-
+            let prev_doc = doc.clone()
             let generated = try {
                 vault.generate_key(
                     mut doc,
-                    pass_bytes.view_of(),
+                    m.active_passphrase.view_of(),
                     header,
                     vault.GenerateOptions {
                         label: m.draft_label.clone(),
@@ -614,7 +639,7 @@ priv fn run_vault_op(
                 )?
             } catch {
                 vault.Error { detail, .. } => {
-                    m.doc = .Some(doc)
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
@@ -625,24 +650,31 @@ priv fn run_vault_op(
                 persist_unlocked(mut m)?
             } catch {
                 vault.Error { detail, .. } => {
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
+            }
+            // If filtered to a different role, reset to All so the newly created key is visible.
+            match m.filter {
+                .Only { role: f_role } if f_role != generated.role => { m.filter = .All }
+                _ => ()
             }
             m.draft_label = ""
             m.draft_comment = ""
             m.draft_custom_role = ""
             m.screen = .Keys
             m.actions.push(.HapticSuccess)
-            set_notice(mut m, "Generated ${generated.label} (${generated.role.label()})")
+            set_notice(mut m, "Created ${generated.label}")
         }
         .ReassignRole { key_id, role } => {
             let .Some(doc) = std.mem.replace(mut m.doc, .None) else { return }
+            let prev_doc = doc.clone()
             let updated = try {
                 vault.assign_role(mut doc, vault.KeyId { value: key_id }, role)?
             } catch {
                 vault.Error { detail, .. } => {
-                    m.doc = .Some(doc)
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
@@ -652,19 +684,22 @@ priv fn run_vault_op(
                 persist_unlocked(mut m)?
             } catch {
                 vault.Error { detail, .. } => {
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
             }
-            set_notice(mut m, "Role updated to ${updated.role.label()}")
+            reconcile_filter(mut m)
+            set_notice(mut m, "Role · ${updated.role.label()}")
         }
         .ConfirmDelete { key_id } => {
             let .Some(doc) = std.mem.replace(mut m.doc, .None) else { return }
+            let prev_doc = doc.clone()
             let removed = try {
                 vault.remove_key(mut doc, vault.KeyId { value: key_id })?
             } catch {
                 vault.Error { detail, .. } => {
-                    m.doc = .Some(doc)
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
@@ -674,23 +709,14 @@ priv fn run_vault_op(
                 persist_unlocked(mut m)?
             } catch {
                 vault.Error { detail, .. } => {
+                    m.doc = .Some(prev_doc)
                     set_error(mut m, detail)
                     return
                 }
             }
+            reconcile_filter(mut m)
             m.screen = .Keys
             set_notice(mut m, "Deleted ${removed.label}")
         }
     }
-}
-
-/// Applies one [[Msg]] and immediately flushes any queued [[VaultOp]]s.
-pub fn apply(
-    mut m: Model,
-    move msg: Msg,
-    move cmds: ui.Cmds<Msg>,
-) -> ui.Cmds<Msg> needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
-    let next_cmds = on(mut m, move msg, move cmds)
-    let _ = flush_ops(mut m)
-    move next_cmds
 }

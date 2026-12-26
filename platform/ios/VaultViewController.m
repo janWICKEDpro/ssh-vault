@@ -53,6 +53,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL wantsKeyboard;
 @property(nonatomic) BOOL mirroring;
 @property(nonatomic) BOOL suspended;
+@property(nonatomic) BOOL didNotifyOpen;
+@property(nonatomic) BOOL hadPersistedSnapshot;
 @property(nonatomic) BOOL retry;
 @property(nonatomic) BOOL inFlight;
 @property(nonatomic) CGSize size;
@@ -366,6 +368,9 @@ static int32_t fixedPt(CGFloat x) {
 
 - (void)suspend:(nullable NSNotification *)notification {
     (void)notification;
+    if (_handle) {
+        [self.actionDelegate vaultShouldDrainActionsForHandle:_handle];
+    }
     _finger = nil;
     _controlDrag = NO;
     _dragging = NO;
@@ -402,15 +407,14 @@ static int32_t fixedPt(CGFloat x) {
     _controlDrag = NO;
     _dragging = NO;
 
-    BOOL openedNow = NO;
     if (!_handle) {
         NSData *data = _snapshotURL ? [NSData dataWithContentsOfURL:_snapshotURL] : nil;
+        _hadPersistedSnapshot = (data.length > 0);
         _handle = blood_ios_open((const uint8_t *)data.bytes, (size_t)data.length);
         if (!_handle) {
             NSLog(@"SSH Vault iOS: cannot open Blood session: %s", blood_last_trap_msg());
             return;
         }
-        openedNow = YES;
     }
 
     if (!_renderer) {
@@ -432,8 +436,11 @@ static int32_t fixedPt(CGFloat x) {
     _size = size;
     _scale = scale;
 
-    if (openedNow) {
-        [self syncSystemThemeFromTraitCollection:self.traitCollection redraw:NO];
+    if (!_didNotifyOpen) {
+        _didNotifyOpen = YES;
+        if (!_hadPersistedSnapshot) {
+            [self syncSystemThemeFromTraitCollection:self.traitCollection redraw:NO];
+        }
         [self.actionDelegate vaultDidOpenHandle:_handle];
         if (self.onThemeMightHaveChanged) {
             self.onThemeMightHaveChanged();
@@ -550,6 +557,10 @@ static int32_t fixedPt(CGFloat x) {
         _controlDrag = NO;
     }
 
+    // Drain outbound platform actions FIRST (SaveVaultEnvelope / DeleteVaultEnvelope / Share / Copy)
+    // before writing UI preferences snapshot so resets cannot race disk cleanup.
+    [self.actionDelegate vaultShouldDrainActionsForHandle:handle];
+
     if ((requests & VaultReqSnapshot) && _snapshotURL) {
         NSMutableData *data = [NSMutableData dataWithLength:8192];
         uint64_t n = blood_ios_snapshot(handle, (uint8_t *)data.mutableBytes, (size_t)data.length);
@@ -569,9 +580,6 @@ static int32_t fixedPt(CGFloat x) {
     _wantsKeyboard = (requests & VaultReqWantsKeyboard) != 0;
     [self syncKeyboard:kind == UI_EV_COMMIT || kind == UI_EV_PREEDIT];
 
-    // Drain outbound platform actions (Share Sheet, Clipboard, SaveVaultEnvelope, Biometrics, Haptics)
-    // and sync iOS status bar ink with the active Dark/Light theme.
-    [self.actionDelegate vaultShouldDrainActionsForHandle:handle];
     if (self.onThemeMightHaveChanged) {
         self.onThemeMightHaveChanged();
     }

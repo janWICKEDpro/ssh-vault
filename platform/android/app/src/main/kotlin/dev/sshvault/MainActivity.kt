@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
@@ -14,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 
 /**
  * Material 3 edge-to-edge Android Activity hosting Blood's Vulkan-backed `org.bloodlang.ui.BloodView`
@@ -40,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 
         VaultNative.ensureLoaded()
 
@@ -76,13 +79,20 @@ class MainActivity : AppCompatActivity() {
             val placeholder = createPlaceholderView()
             rootContainer.addView(placeholder)
             bridge.attachHapticView(rootContainer)
+            val savedSnap = savedInstanceState?.getByteArray(KEY_SNAPSHOT) ?: loadPersistedSnapshot()
             if (VaultNative.isAvailable) {
-                openBridgeSession(savedInstanceState?.getByteArray(KEY_SNAPSHOT))
+                openBridgeSession(savedSnap)
             }
         }
 
         setContentView(rootContainer)
-        applySystemNightMode(isSystemDark(resources.configuration))
+        // Align status/nav bar contrast without clobbering a persisted user theme choice.
+        val activeDark = if (sessionHandle != 0L) {
+            VaultNative.isDark(sessionHandle)
+        } else {
+            isSystemDark(resources.configuration)
+        }
+        updateSystemBarContrast(activeDark)
     }
 
     override fun onResume() {
@@ -92,8 +102,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        flushPendingActionsAndSnapshot()
         stopFramePump()
         super.onPause()
+    }
+
+    override fun onStop() {
+        flushPendingActionsAndSnapshot()
+        super.onStop()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -102,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        flushPendingActionsAndSnapshot()
         if (sessionHandle != 0L) {
             VaultNative.snapshot(sessionHandle)?.let { bytes ->
                 outState.putByteArray(KEY_SNAPSHOT, bytes)
@@ -111,12 +128,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        flushPendingActionsAndSnapshot()
         stopFramePump()
         if (sessionHandle != 0L) {
             VaultNative.close(sessionHandle)
             sessionHandle = 0L
         }
         super.onDestroy()
+    }
+
+    private fun flushPendingActionsAndSnapshot() {
+        if (sessionHandle == 0L) return
+        bridge.drainActions(sessionHandle, maxBatch = Int.MAX_VALUE)
+        VaultNative.snapshot(sessionHandle)?.let { bytes ->
+            savePersistedSnapshot(bytes)
+        }
+    }
+
+    private fun loadPersistedSnapshot(): ByteArray? {
+        val f = File(filesDir, SNAPSHOT_FILENAME)
+        if (!f.exists() || !f.isFile) return null
+        return try {
+            val bytes = f.readBytes()
+            if (bytes.isEmpty()) null else bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun savePersistedSnapshot(bytes: ByteArray) {
+        try {
+            File(filesDir, SNAPSHOT_FILENAME).writeBytes(bytes)
+        } catch (err: Exception) {
+            Log.w(TAG, "Failed persisting UI snapshot", err)
+        }
     }
 
     private fun openBridgeSession(savedSnapshot: ByteArray?) {
@@ -268,6 +313,7 @@ class MainActivity : AppCompatActivity() {
         private const val TAG = "MainActivity"
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val KEY_SNAPSHOT = "dev.sshvault.snapshot"
+        private const val SNAPSHOT_FILENAME = "ui-snapshot.json"
         private const val COLOR_OBSIDIAN_BG = 0xFF0C0813.toInt()
         private const val COLOR_OBSIDIAN_TEXT = 0xFFF8F3FC.toInt()
         private const val COLOR_PORCELAIN_BG = 0xFFECEFF8.toInt()

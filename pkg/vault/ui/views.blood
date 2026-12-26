@@ -261,28 +261,6 @@ priv fn draw_locked_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
                     |move val| { .PassphraseChanged(move val) },
                 )
                 v.button_box("unlock_submit", cta, .Fill, .Fixed(50.0), primary_st, .UnlockOrCreateVault)
-                if has_vault {
-                    v.row(
-                        "biometric_btn",
-                        ui.Box {
-                            w: .Fill,
-                            h: .Fixed(46.0),
-                            align: .Center,
-                            justify: .Center,
-                            gap: 8.0,
-                            style: secondary_st,
-                        },
-                    ) { mut v =>
-                        v.on_click(.RequestBiometric)
-                        draw_icon(mut v, "bio_ic", s.platform, .Biometric, 17.0, p.secondary, false)
-                        let bio_lbl = v.style(ui.Style {
-                            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
-                            color: .Some(p.text),
-                            text_trim: .Cap,
-                        })
-                        v.text("bio_txt", "Biometrics", bio_lbl)
-                    }
-                }
             }
         }
 
@@ -571,7 +549,7 @@ priv fn draw_key_row(
                 p.border,
                 p.danger_soft,
                 ui.Color.over_srgb(p.danger_soft, p.danger, 0.18),
-                .RequestInlineDelete(rec.id.value.clone()),
+                .PromptDelete(rec.id.value.clone()),
             )
         }
     }
