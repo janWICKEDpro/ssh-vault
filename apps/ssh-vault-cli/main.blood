@@ -95,7 +95,7 @@ pub fn run_command(cmd: Command)
                 fail vault.Error.new(.DuplicateKey, "vault file already exists at ${vault_path}")
             }
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let kdf = if fast_kdf { vault.KdfConfig.test_fast() } else { vault.KdfConfig.mobile_default() }
             let now_sec = std.time.wall_ns() / 1_000_000_000i64
             let doc = vault.Document.empty(now_sec)?
@@ -106,7 +106,7 @@ pub fn run_command(cmd: Command)
         .Generate { vault_path, passphrase, label, role, comment } => {
             let parsed_role = vault.Role.from_str(role)?
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let raw = vault.store.Store.read_envelope(vault_path)?
             let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
             let rec = vault.generate_key(
@@ -122,7 +122,7 @@ pub fn run_command(cmd: Command)
         }
         .List { vault_path, passphrase, role } => {
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let raw = vault.store.Store.read_envelope(vault_path)?
             let (doc, _header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
             let filter_role: Option<vault.Role> = if role.trim().is_empty() {
@@ -147,7 +147,7 @@ pub fn run_command(cmd: Command)
         }
         .Pubkey { vault_path, passphrase, query } => {
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let raw = vault.store.Store.read_envelope(vault_path)?
             let (doc, _header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
             let rec = vault.find_key(doc, query)?
@@ -156,7 +156,7 @@ pub fn run_command(cmd: Command)
         .Role { vault_path, passphrase, query, role } => {
             let next_role = vault.Role.from_str(role)?
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let raw = vault.store.Store.read_envelope(vault_path)?
             let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
             let existing = vault.find_key(doc, query)?
@@ -166,7 +166,7 @@ pub fn run_command(cmd: Command)
         }
         .Status { vault_path, passphrase } => {
             let pass_bytes = std.bytes.of_str(passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
             let raw = vault.store.Store.read_envelope(vault_path)?
             let (doc, header) = vault.open_document(raw.view_of(), pass_bytes.view_of())?
             let mode = vault.sync.Transport.mode()

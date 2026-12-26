@@ -278,7 +278,7 @@ impl verify.Model<VaultState, VaultAct> for VaultSpec {
         }
     }
 
-    fn step(m: VaultSpec, s: VaultState, a: VaultAct) -> Option<VaultState> from {} {
+    fn step(m: VaultSpec, s: VaultState, a: VaultAct) -> Option<VaultState> {
         match a {
             .Unlock => {
                 if s.unlocked { return .None }

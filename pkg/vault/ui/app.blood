@@ -167,7 +167,7 @@ priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Erro
         fail vault.Error.new(.VaultLocked, "vault header missing")
     }
     let pass_bytes = std.bytes.of_str(m.active_passphrase)
-    defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+    defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
 
     let master = vault.Crypto.derive_key(pass_bytes.view_of(), header.salt, header.kdf)?
     defer std.crypto.Secret.wipe(move master)
@@ -232,7 +232,7 @@ pub fn apply(
                 return
             }
             let pass_bytes = std.bytes.of_str(pass)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
 
             if m.has_existing_vault() {
                 let b64_raw = std.bytes.of_str(m.sealed_envelope_b64)
@@ -343,7 +343,7 @@ pub fn apply(
                 }
             }
             let pass_bytes = std.bytes.of_str(m.active_passphrase)
-            defer std.crypto.crypto_volatile_zero_vec_u8(mut pass_bytes)
+            defer std.crypto.Wipe.wipe_in_place(mut pass_bytes)
 
             let generated = try {
                 vault.generate_key(

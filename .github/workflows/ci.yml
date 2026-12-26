@@ -36,7 +36,7 @@ jobs:
         run: blood pkg lock
 
       - name: Typecheck and capability check workspace
-        run: blood check
+        run: blood check --all-errors
 
       - name: Lint workspace (with Blood lexicon enabled)
         run: blood lint

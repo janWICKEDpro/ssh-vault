@@ -105,7 +105,7 @@ pub fn seal_document_with_key(
     let json_text = std.json.encode(doc)
     let plain_bytes = std.bytes.of_str(json_text)
     let sealed = Crypto.aead_seal(master, nonce, header_bytes.view_of(), plain_bytes.view_of())?
-    std.crypto.crypto_volatile_zero_vec_u8(mut plain_bytes)
+    std.crypto.Wipe.wipe_in_place(mut plain_bytes)
 
     let out = std.bytes.Bytes.with_capacity(ENVELOPE_HEADER_LEN + sealed.len())
     out.push_bytes(header_bytes.view_of())
