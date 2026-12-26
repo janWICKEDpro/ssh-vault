@@ -14,7 +14,7 @@ priv struct Session {
 }
 
 priv fn open_session(snapshot: [u8], kdf: vault.KdfConfig) -> u64 {
-    let model = vault.ui.Model.from_snapshot_bytes(snapshot, kdf)
+    let model = vault.ui.Model.from_snapshot_for(snapshot, .IosLiquidGlass, kdf)
     let surface = ui.ios.Surface.new<vault.ui.Msg>(256u64, model.ui_theme())
     std.hot.box_new<Session>(Session { model, surface })
 }
@@ -94,7 +94,8 @@ priv fn drain_next_action(mut s: Session, mut out: [u8]) -> u64 {
     needed
 }
 
-/// Opens a new iOS vault surface, restoring safe encrypted state from `snapshot` when present.
+/// Opens a new iOS vault surface in Apple Liquid Glass mode, restoring safe encrypted state
+/// from `snapshot` when present.
 @export("blood_ios_open")
 pub fn blood_ios_open(snapshot: [u8]) -> u64 {
     open_session(snapshot, vault.KdfConfig.mobile_default())
@@ -127,6 +128,7 @@ pub fn blood_ios_event(
     }
 
     if kind == ui.engine.EV_TICK || kind == ui.engine.EV_RESIZE {
+        s.surface.shell.core.theme = s.model.ui_theme()
         provide { ui.WindowHost } {
             s.surface.frame_with(s.model, handle, vault.ui.draw)
         }
@@ -144,6 +146,29 @@ pub fn blood_ios_snapshot(handle: u64, mut out: [u8]) -> u64 {
     defer { std.hot.box_put<Session>(handle, move s) }
     let len = out.len()
     write_snapshot_bytes(s, mut out[0u64..len])
+}
+
+/// Aligns the session's Dark/Light mode with iOS `UITraitCollection.userInterfaceStyle` while
+/// preserving each mode's remembered theme variant. Returns `true` when the mode changed.
+@export("blood_ios_set_system_theme")
+pub fn blood_ios_set_system_theme(handle: u64, is_dark: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return false }
+    defer { std.hot.box_put<Session>(handle, move s) }
+    let changed = s.model.set_system_dark(is_dark)
+    if changed {
+        s.surface.shell.core.theme = s.model.ui_theme()
+        s.surface.window.invalidate()
+    }
+    changed
+}
+
+/// Reports whether the active session currently renders a Dark theme so UIKit can align
+/// `preferredStatusBarStyle`. Defaults to `true` for invalid handles.
+@export("blood_ios_is_dark")
+pub fn blood_ios_is_dark(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return true }
+    defer { std.hot.box_put<Session>(handle, move s) }
+    s.model.theme_choice.mode is .Dark
 }
 
 /// Pops the next queued `vault.platform.Action` JSON payload for Swift (`UIActivityViewController`

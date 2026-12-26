@@ -3,18 +3,56 @@ import LocalAuthentication
 import UIKit
 
 /// Native iOS platform bridge fulfilling `vault.platform.Action` JSON messages drained from the
-/// Blood static library (`blood_vault_poll_action`).
+/// Blood static library (`blood_vault_poll_action`) and persisting the encrypted `SSHV` vault
+/// under iOS Data Protection (`.completeFileProtection`).
 @MainActor
-final class VaultPlatformBridge {
+final class VaultPlatformBridge: NSObject, VaultActionDelegate {
     private let vaultFileURL: URL
     private weak var presenter: UIViewController?
+    private let hapticGenerator = UINotificationFeedbackGenerator()
 
-    init(presenter: UIViewController, vaultFileURL: URL) {
+    init(presenter: UIViewController, vaultFileURL: URL? = nil) {
         self.presenter = presenter
-        self.vaultFileURL = vaultFileURL
+        self.vaultFileURL = vaultFileURL ?? Self.defaultVaultFileURL()
+        super.init()
     }
 
+    /// Resolves `Application Support/keys.sshvault` and ensures the directory exists with
+    /// `.complete` file protection.
+    static func defaultVaultFileURL() -> URL {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        try? fm.createDirectory(
+            at: appSupport,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        return appSupport.appendingPathComponent("keys.sshvault")
+    }
+
+    // MARK: - VaultActionDelegate
+
+    @objc(vaultDidOpenHandle:)
+    func vaultDidOpenHandle(_ handle: UInt64) {
+        loadStoredVault(into: handle)
+    }
+
+    @objc(vaultShouldDrainActionsForHandle:)
+    func vaultShouldDrainActions(forHandle handle: UInt64) {
+        drainActions(from: handle)
+    }
+
+    // MARK: - Vault Persistence & Action Pump
+
     func loadStoredVault(into handle: UInt64) {
+        guard handle != 0 else { return }
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: vaultFileURL.path) else { return }
+        // Ensure stored vault file remains under complete file protection.
+        try? fm.setAttributes(
+            [.protectionKey: FileProtectionType.complete],
+            ofItemAtPath: vaultFileURL.path
+        )
         guard let data = try? Data(contentsOf: vaultFileURL), !data.isEmpty else { return }
         data.withUnsafeBytes { raw in
             guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
@@ -23,6 +61,7 @@ final class VaultPlatformBridge {
     }
 
     func drainActions(from handle: UInt64) {
+        guard handle != 0 else { return }
         var buffer = [UInt8](repeating: 0, count: 4096)
         while true {
             var needed = buffer.withUnsafeMutableBufferPointer { buf in
@@ -34,16 +73,28 @@ final class VaultPlatformBridge {
                 needed = buffer.withUnsafeMutableBufferPointer { buf in
                     blood_vault_poll_action(handle, buf.baseAddress, buf.count)
                 }
+                if needed == 0 || needed > UInt64(buffer.count) { break }
             }
             let payload = Data(buffer.prefix(Int(needed)))
             handleActionJSON(payload)
         }
     }
 
+    // MARK: - Action Dispatch
+
     private func handleActionJSON(_ data: Data) {
-        guard
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return }
+        guard let rawJSON = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            return
+        }
+
+        // Blood `@derive(std.Json)` encodes unit enum variants (e.g. `Action.HapticSuccess`)
+        // as a bare JSON string `"HapticSuccess"`.
+        if let unitVariant = rawJSON as? String, unitVariant == "HapticSuccess" {
+            triggerSuccessHaptic()
+            return
+        }
+
+        guard let obj = rawJSON as? [String: Any] else { return }
 
         if let copy = obj["CopyPublicKey"] as? [String: Any],
            let pubLine = copy["public_key_line"] as? String {
@@ -56,34 +107,71 @@ final class VaultPlatformBridge {
             let label = (share["label"] as? String) ?? "SSH Public Key"
             let role = (share["role_label"] as? String) ?? ""
             let subject = role.isEmpty ? label : "\(label) (\(role))"
-            let sheet = UIActivityViewController(activityItems: [pubLine], applicationActivities: nil)
-            sheet.setValue(subject, forKey: "subject")
-            presenter?.present(sheet, animated: true)
+            presentShareSheet(publicKeyLine: pubLine, subject: subject)
             return
         }
 
         if let save = obj["SaveVaultEnvelope"] as? [String: Any],
            let b64 = save["envelope_b64"] as? String,
            let raw = Data(base64Encoded: b64) {
-            try? raw.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
+            saveVaultEnvelope(raw)
             return
         }
 
         if let bio = obj["RequestBiometricUnlock"] as? [String: Any],
            let reason = bio["reason"] as? String {
-            let context = LAContext()
-            var error: NSError?
-            if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
-                context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { _, _ in
-                    // Keychain-wrapped master key retrieval hooks in here for production builds.
-                }
-            }
+            requestBiometricUnlock(reason: reason)
             return
         }
 
         if obj["HapticSuccess"] != nil {
-            let generator = UINotificationFeedbackGenerator()
-            generator.notificationOccurred(.success)
+            triggerSuccessHaptic()
         }
+    }
+
+    private func presentShareSheet(publicKeyLine: String, subject: String) {
+        guard let presenter, presenter.presentedViewController == nil else { return }
+        let sheet = UIActivityViewController(activityItems: [publicKeyLine], applicationActivities: nil)
+        sheet.setValue(subject, forKey: "subject")
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(sheet, animated: true)
+    }
+
+    private func saveVaultEnvelope(_ raw: Data) {
+        let dir = vaultFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        try? raw.write(to: vaultFileURL, options: [.atomic, .completeFileProtection])
+    }
+
+    private func requestBiometricUnlock(reason: String) {
+        let context = LAContext()
+        var error: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+            context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, _ in
+                if success {
+                    Task { @MainActor [weak self] in
+                        self?.triggerSuccessHaptic()
+                    }
+                }
+            }
+        }
+    }
+
+    private func triggerSuccessHaptic() {
+        hapticGenerator.prepare()
+        hapticGenerator.notificationOccurred(.success)
     }
 }

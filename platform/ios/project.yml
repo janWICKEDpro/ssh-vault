@@ -7,18 +7,50 @@ targets:
   SshVault:
     type: application
     platform: iOS
+    deploymentTarget: "17.4"
     sources:
       - path: .
         includes:
           - "*.swift"
+          - "*.m"
           - "*.h"
+      - path: VendorBloodUI/mac/metal_mac.m
+        optional: true
+        compilerFlags:
+          - "-std=gnu23"
+          - "-fobjc-arc"
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreText.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreVideo.framework
+      - sdk: ImageIO.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: IOSurface.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.sshvault.ios
-        SWIFT_OBJC_BRIDGING_HEADER: BloodApp.h
-        OTHER_LDFLAGS:
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Info.plist
+        ARCHS: arm64
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_C_LANGUAGE_STANDARD: gnu23
+        SWIFT_OBJC_BRIDGING_HEADER: SshVault-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
           - "$(inherited)"
-          - "-lssh_vault_ios"
+          - "$(PROJECT_DIR)"
+          - "$(PROJECT_DIR)/VendorBloodUI"
+          - "$(PROJECT_DIR)/VendorBloodUI/mac"
         LIBRARY_SEARCH_PATHS:
           - "$(inherited)"
           - "$(PROJECT_DIR)/../../build/ios"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lssh_vault_ios"
+          - "-ObjC"

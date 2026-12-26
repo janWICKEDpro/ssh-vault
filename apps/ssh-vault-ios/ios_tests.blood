@@ -1,4 +1,5 @@
-/// Tests for the iOS C ABI surface lifecycle, snapshot persistence, and platform action draining.
+/// Tests for the iOS C ABI surface lifecycle, Liquid Glass Dark/Light theme sync,
+/// snapshot persistence, and platform action draining.
 namespace ssh_vault_ios_tests
 
 test "iOS session handle opens, loads encrypted vault, snapshots safely, and closes cleanly" {
@@ -6,6 +7,11 @@ test "iOS session handle opens, loads encrypted vault, snapshots safely, and clo
         let empty: [u8; 0] = []
         let h = ssh_vault_ios.blood_ios_open(empty)
         assert h != 0u64
+
+        // Corrupt bytes and invalid handles are rejected cleanly.
+        let bad: [u8; 4] = [0u8, 1u8, 2u8, 3u8]
+        assert !ssh_vault_ios.blood_vault_load_envelope(h, bad)
+        assert !ssh_vault_ios.blood_vault_load_envelope(0u64, bad)
 
         // Build a real encrypted vault envelope and load it across the C ABI boundary.
         let doc = vault.Document.empty(1_700_000_000i64)?
@@ -21,8 +27,13 @@ test "iOS session handle opens, loads encrypted vault, snapshots safely, and clo
         let slice = snap.items.slice_mut(0u64, need)
         assert ssh_vault_ios.blood_ios_snapshot(h, mut slice) == need
 
-        // No actions queued yet.
+        let snap_text = std.text.from_utf8_slice(snap.view_of())?
+        let decoded = std.json.decode<vault.ui.Snapshot>(snap_text)?
+        assert !decoded.sealed_envelope_b64.is_empty()
+
+        // No actions queued yet; invalid handle also returns 0.
         assert ssh_vault_ios.blood_vault_poll_action(h, mut zero_buf) == 0u64
+        assert ssh_vault_ios.blood_vault_poll_action(0u64, mut zero_buf) == 0u64
 
         // Re-open from snapshot on a second handle and close both.
         let h2 = ssh_vault_ios.blood_ios_open(snap.view_of())
@@ -31,4 +42,46 @@ test "iOS session handle opens, loads encrypted vault, snapshots safely, and clo
         assert !ssh_vault_ios.blood_ios_close(h)
         assert ssh_vault_ios.blood_ios_close(h2)
     }
+}
+
+test "iOS session initializes Liquid Glass Dark mode and persists system theme across snapshots" {
+    // Invalid handles default to Dark and ignore theme updates.
+    assert ssh_vault_ios.blood_ios_is_dark(0u64)
+    assert !ssh_vault_ios.blood_ios_set_system_theme(0u64, false)
+
+    let empty: [u8; 0] = []
+    let h = ssh_vault_ios.blood_ios_open(empty)
+    assert h != 0u64
+
+    // Opens in Liquid Glass Dark mode by default.
+    assert ssh_vault_ios.blood_ios_is_dark(h)
+    assert !ssh_vault_ios.blood_ios_set_system_theme(h, true)
+
+    // Flip to Light mode and verify idempotency.
+    assert ssh_vault_ios.blood_ios_set_system_theme(h, false)
+    assert !ssh_vault_ios.blood_ios_is_dark(h)
+    assert !ssh_vault_ios.blood_ios_set_system_theme(h, false)
+
+    // Snapshot Light mode and verify it persists through blood_ios_open.
+    let zero_buf: [u8; 0] = []
+    let need = ssh_vault_ios.blood_ios_snapshot(h, mut zero_buf)
+    assert need > 0u64
+    let snap: Vec<u8> = Vec.filled(need, 0u8)
+    let slice = snap.items.slice_mut(0u64, need)
+    assert ssh_vault_ios.blood_ios_snapshot(h, mut slice) == need
+
+    let snap_text = std.text.from_utf8_slice(snap.view_of())?
+    let decoded = std.json.decode<vault.ui.Snapshot>(snap_text)?
+    assert decoded.theme_choice.mode is .Light
+
+    let h2 = ssh_vault_ios.blood_ios_open(snap.view_of())
+    assert h2 != 0u64 && h2 != h
+    assert !ssh_vault_ios.blood_ios_is_dark(h2)
+
+    // Flip reopened session back to Dark.
+    assert ssh_vault_ios.blood_ios_set_system_theme(h2, true)
+    assert ssh_vault_ios.blood_ios_is_dark(h2)
+
+    assert ssh_vault_ios.blood_ios_close(h)
+    assert ssh_vault_ios.blood_ios_close(h2)
 }
