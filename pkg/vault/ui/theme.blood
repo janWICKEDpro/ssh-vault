@@ -1,8 +1,317 @@
-/// Visual tokens and role-to-badge mappings for the mobile SSH key vault UI.
+/// Platform design language and multi-theme palette system (`namespace vault.ui`).
+///
+/// Supports two native design systems:
+/// - `IosLiquidGlass`: Apple Liquid Glass optics (`ui.Glass.Pill` / `.Surface`, `ui.GlassRim`,
+///   concentric squircle & capsule shapes) over calm Tailscale/Rex-style content lists.
+/// - `AndroidMaterial3`: Material 3 tonal surface hierarchy, stadium buttons, Extended FAB,
+///   and stretch overscroll.
+///
+/// Offers Light and Dark modes, each with 3 curated themes (6 total):
+/// - Dark: `Obsidian`, `Midnight`, `Carbon`
+/// - Light: `Porcelain`, `Mist`, `Sand`
 namespace vault.ui
 
-/// Maps an SSH key [[vault.Role]] to a distinct semantic badge tone so users can distinguish
-/// production, deploy, work, and personal keys at a glance.
+/// Native visual language selected by the iOS or Android host (and previewable in tests).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum PlatformStyle {
+    IosLiquidGlass,
+    AndroidMaterial3,
+}
+
+/// Human label for `style`.
+pub fn PlatformStyle.label(style: PlatformStyle) -> str {
+    match style {
+        .IosLiquidGlass => "iOS Liquid Glass",
+        .AndroidMaterial3 => "Android Material 3",
+    }
+}
+
+/// Top-level brightness mode.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+/// Human label for `mode`.
+pub fn ThemeMode.label(mode: ThemeMode) -> str {
+    match mode {
+        .Dark => "Dark",
+        .Light => "Light",
+    }
+}
+
+/// Six curated themes: three crafted for Dark mode and three for Light mode.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ThemeVariant {
+    // Dark mode themes
+    Obsidian,
+    Midnight,
+    Carbon,
+    // Light mode themes
+    Porcelain,
+    Mist,
+    Sand,
+}
+
+/// Returns the 3 themes belonging to `mode` in display order.
+pub fn ThemeVariant.for_mode(mode: ThemeMode) -> Vec<ThemeVariant> {
+    match mode {
+        .Dark => [.Obsidian, .Midnight, .Carbon],
+        .Light => [.Porcelain, .Mist, .Sand],
+    }
+}
+
+/// Default theme when switching into `mode`.
+pub fn ThemeVariant.default_for(mode: ThemeMode) -> ThemeVariant {
+    match mode {
+        .Dark => .Obsidian,
+        .Light => .Porcelain,
+    }
+}
+
+/// Brightness mode that `variant` belongs to.
+pub fn ThemeVariant.mode(variant: ThemeVariant) -> ThemeMode {
+    match variant {
+        .Obsidian | .Midnight | .Carbon => .Dark,
+        .Porcelain | .Mist | .Sand => .Light,
+    }
+}
+
+/// Short user-facing theme name.
+pub fn ThemeVariant.label(variant: ThemeVariant) -> str {
+    match variant {
+        .Obsidian => "Obsidian",
+        .Midnight => "Midnight",
+        .Carbon => "Carbon",
+        .Porcelain => "Porcelain",
+        .Mist => "Mist",
+        .Sand => "Sand",
+    }
+}
+
+/// Brief human description displayed under the theme name in the Appearance sheet.
+pub fn ThemeVariant.tagline(variant: ThemeVariant) -> str {
+    match variant {
+        .Obsidian => "Deep slate with cobalt accent",
+        .Midnight => "Indigo night with ice-blue glow",
+        .Carbon => "Warm graphite with emerald accent",
+        .Porcelain => "Clean alabaster with crisp cobalt",
+        .Mist => "Cool frosted silver with ocean accent",
+        .Sand => "Warm linen paper with forest teal",
+    }
+}
+
+/// Maps `variant` to the corresponding `ui.tokens.Theme` brightness token.
+pub fn ThemeVariant.ui_theme(variant: ThemeVariant) -> ui.tokens.Theme {
+    match variant.mode() {
+        .Dark => .Dark,
+        .Light => .Light,
+    }
+}
+
+/// Paired active brightness mode and theme selection, remembering each mode's last chosen theme
+/// so toggling Dark <-> Light feels instant and preserves user preference.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub struct ThemeChoice {
+    pub mode: ThemeMode = .Dark,
+    pub dark_variant: ThemeVariant = .Obsidian,
+    pub light_variant: ThemeVariant = .Porcelain,
+}
+
+/// Returns the currently active [[ThemeVariant]].
+pub fn ThemeChoice.active(choice: ThemeChoice) -> ThemeVariant {
+    match choice.mode {
+        .Dark => choice.dark_variant,
+        .Light => choice.light_variant,
+    }
+}
+
+/// Returns a copy of `choice` switched to `mode`, preserving remembered variants.
+pub fn ThemeChoice.with_mode(choice: ThemeChoice, mode: ThemeMode) -> ThemeChoice {
+    ThemeChoice { mode, ..choice }
+}
+
+/// Returns a copy of `choice` selecting `variant` and aligning `mode` with `variant.mode()`.
+pub fn ThemeChoice.with_variant(choice: ThemeChoice, variant: ThemeVariant) -> ThemeChoice {
+    match variant.mode() {
+        .Dark => ThemeChoice { mode: .Dark, dark_variant: variant, ..choice },
+        .Light => ThemeChoice { mode: .Light, light_variant: variant, ..choice },
+    }
+}
+
+/// Maps the active theme to `ui.tokens.Theme` for `ui.kit` compatibility.
+pub fn ThemeChoice.ui_theme(choice: ThemeChoice) -> ui.tokens.Theme {
+    choice.active().ui_theme()
+}
+
+/// Safe-area / system-bar insets in logical points (iOS safe area, Android `Edges.combined()`).
+@derive(Copy, Eq, Show)
+pub struct SafeInsets {
+    pub top: f32 = 0.0,
+    pub bottom: f32 = 0.0,
+    pub left: f32 = 0.0,
+    pub right: f32 = 0.0,
+}
+
+/// Complete semantic color palette for one [[ThemeVariant]].
+@derive(Copy, Eq)
+pub struct Palette {
+    pub bg: ui.Color,
+    pub surface: ui.Color,
+    pub surface_elevated: ui.Color,
+    pub surface_container: ui.Color,
+    pub glass_tint: ui.Color,
+    pub glass_rim: ui.Color,
+    pub text: ui.Color,
+    pub muted: ui.Color,
+    pub border: ui.Color,
+    pub divider: ui.Color,
+    pub accent: ui.Color,
+    pub accent_fg: ui.Color,
+    pub accent_container: ui.Color,
+    pub accent_container_fg: ui.Color,
+    pub ok: ui.Color,
+    pub warn: ui.Color,
+    pub danger: ui.Color,
+    pub danger_bg: ui.Color,
+}
+
+priv fn rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+priv fn rgba(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.from_rgb(hex, alpha)
+}
+
+/// Resolves the semantic [[Palette]] for `variant`.
+pub fn palette_for(variant: ThemeVariant) -> Palette {
+    match variant {
+        .Obsidian => Palette {
+            bg: rgb(0x0B0D11u32),
+            surface: rgb(0x141820u32),
+            surface_elevated: rgb(0x1B202Bu32),
+            surface_container: rgb(0x171C26u32),
+            glass_tint: rgba(0x1A202Cu32, 0.78),
+            glass_rim: rgba(0xFFFFFFu32, 0.20),
+            text: rgb(0xF3F5F8u32),
+            muted: rgb(0x94A0B4u32),
+            border: rgba(0xFFFFFFu32, 0.09),
+            divider: rgba(0xFFFFFFu32, 0.07),
+            accent: rgb(0x3B82F6u32),
+            accent_fg: rgb(0xFFFFFFu32),
+            accent_container: rgb(0x1B3158u32),
+            accent_container_fg: rgb(0xCFE2FFu32),
+            ok: rgb(0x34D399u32),
+            warn: rgb(0xFBBF24u32),
+            danger: rgb(0xF87171u32),
+            danger_bg: rgba(0xEF4444u32, 0.16),
+        },
+        .Midnight => Palette {
+            bg: rgb(0x080D1Au32),
+            surface: rgb(0x10182Cu32),
+            surface_elevated: rgb(0x17223Cu32),
+            surface_container: rgb(0x131D34u32),
+            glass_tint: rgba(0x14223Eu32, 0.76),
+            glass_rim: rgba(0xBAE6FDu32, 0.24),
+            text: rgb(0xEEF6FFu32),
+            muted: rgb(0x8CA4C8u32),
+            border: rgba(0x93C5FDu32, 0.14),
+            divider: rgba(0x93C5FDu32, 0.09),
+            accent: rgb(0x38BDF8u32),
+            accent_fg: rgb(0x061A28u32),
+            accent_container: rgb(0x0E3752u32),
+            accent_container_fg: rgb(0xBAE6FDu32),
+            ok: rgb(0x2DD4BFu32),
+            warn: rgb(0xFCD34Du32),
+            danger: rgb(0xFB7185u32),
+            danger_bg: rgba(0xF43F5Eu32, 0.16),
+        },
+        .Carbon => Palette {
+            bg: rgb(0x101110u32),
+            surface: rgb(0x191B19u32),
+            surface_elevated: rgb(0x222522u32),
+            surface_container: rgb(0x1D201Du32),
+            glass_tint: rgba(0x202420u32, 0.78),
+            glass_rim: rgba(0xD1FAE5u32, 0.18),
+            text: rgb(0xF3F4F2u32),
+            muted: rgb(0x9BA39Bu32),
+            border: rgba(0xFFFFFFu32, 0.09),
+            divider: rgba(0xFFFFFFu32, 0.07),
+            accent: rgb(0x10B981u32),
+            accent_fg: rgb(0x052017u32),
+            accent_container: rgb(0x10382Bu32),
+            accent_container_fg: rgb(0xA7F3D0u32),
+            ok: rgb(0x34D399u32),
+            warn: rgb(0xF59E0Bu32),
+            danger: rgb(0xF87171u32),
+            danger_bg: rgba(0xEF4444u32, 0.16),
+        },
+        .Porcelain => Palette {
+            bg: rgb(0xF4F6F9u32),
+            surface: rgb(0xFFFFFFu32),
+            surface_elevated: rgb(0xFFFFFFu32),
+            surface_container: rgb(0xEBEEF4u32),
+            glass_tint: rgba(0xFFFFFFu32, 0.76),
+            glass_rim: rgba(0xFFFFFFu32, 0.85),
+            text: rgb(0x111827u32),
+            muted: rgb(0x5B6577u32),
+            border: rgba(0x0F172Au32, 0.09),
+            divider: rgba(0x0F172Au32, 0.07),
+            accent: rgb(0x2563EBu32),
+            accent_fg: rgb(0xFFFFFFu32),
+            accent_container: rgb(0xDBEAFEu32),
+            accent_container_fg: rgb(0x1D4ED8u32),
+            ok: rgb(0x059669u32),
+            warn: rgb(0xD97706u32),
+            danger: rgb(0xDC2626u32),
+            danger_bg: rgba(0xDC2626u32, 0.10),
+        },
+        .Mist => Palette {
+            bg: rgb(0xEDF3F9u32),
+            surface: rgb(0xFAFDFEu32),
+            surface_elevated: rgb(0xFFFFFFu32),
+            surface_container: rgb(0xE1ECF6u32),
+            glass_tint: rgba(0xF8FBFFu32, 0.74),
+            glass_rim: rgba(0xFFFFFFu32, 0.90),
+            text: rgb(0x0F1C2Eu32),
+            muted: rgb(0x50647Eu32),
+            border: rgba(0x0C4A6Eu32, 0.11),
+            divider: rgba(0x0C4A6Eu32, 0.08),
+            accent: rgb(0x0284C7u32),
+            accent_fg: rgb(0xFFFFFFu32),
+            accent_container: rgb(0xE0F2FEu32),
+            accent_container_fg: rgb(0x0369A1u32),
+            ok: rgb(0x0D9488u32),
+            warn: rgb(0xD97706u32),
+            danger: rgb(0xE11D48u32),
+            danger_bg: rgba(0xE11D48u32, 0.10),
+        },
+        .Sand => Palette {
+            bg: rgb(0xF6F2EAu32),
+            surface: rgb(0xFFFDF8u32),
+            surface_elevated: rgb(0xFFFFFFu32),
+            surface_container: rgb(0xECE5D8u32),
+            glass_tint: rgba(0xFFFBF3u32, 0.78),
+            glass_rim: rgba(0xFFFFFFu32, 0.86),
+            text: rgb(0x1F1B16u32),
+            muted: rgb(0x6C6256u32),
+            border: rgba(0x3F3324u32, 0.11),
+            divider: rgba(0x3F3324u32, 0.08),
+            accent: rgb(0x0D9488u32),
+            accent_fg: rgb(0xFFFFFFu32),
+            accent_container: rgb(0xCCFBF1u32),
+            accent_container_fg: rgb(0x0F766Eu32),
+            ok: rgb(0x15803Du32),
+            warn: rgb(0xB45309u32),
+            danger: rgb(0xC2410Cu32),
+            danger_bg: rgba(0xC2410Cu32, 0.11),
+        },
+    }
+}
+
+/// Maps an SSH key [[vault.Role]] to a semantic badge tone.
 pub fn role_badge_tone(role: vault.Role) -> ui.kit.BadgeTone {
     match role {
         .Personal => .Link,
@@ -25,7 +334,7 @@ pub fn sync_badge_tone(mode: vault.sync.Mode) -> ui.kit.BadgeTone {
     }
 }
 
-/// Returns the mobile palette tokens matching `theme`.
+/// Legacy helper kept during transition to `palette_for`.
 pub fn palette(theme: ui.tokens.Theme) -> ui.Theme {
     match theme {
         .Dark => ui.Theme.dark(),
@@ -33,9 +342,9 @@ pub fn palette(theme: ui.tokens.Theme) -> ui.Theme {
     }
 }
 
-/// Shortens an OpenSSH fingerprint or public key line for compact mobile cards.
+/// Shortens an OpenSSH SHA-256 fingerprint for compact mobile key rows.
 pub fn compact_fingerprint(fp: str) -> str {
-    if fp.len() <= 24u64 { return fp.clone() }
+    if fp.len() <= 26u64 { return fp.clone() }
     let head = fp[0..18]
     let tail = fp[fp.len() - 6u64..fp.len()]
     "${head}...${tail}"

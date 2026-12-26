@@ -1,0 +1,78 @@
+/// Unit tests for the 6-theme Light/Dark palette system and iOS Liquid Glass vs Android
+/// Material 3 style builders.
+namespace vault.ui_theme_tests
+
+test "each mode provides 3 distinct themes with matching mode metadata" {
+    let dark = vault.ui.ThemeVariant.for_mode(.Dark)
+    let light = vault.ui.ThemeVariant.for_mode(.Light)
+    assert dark.len() == 3u64
+    assert light.len() == 3u64
+
+    for v in dark {
+        assert v.mode() is .Dark
+        assert v.ui_theme() is .Dark
+        assert !v.label().is_empty()
+        assert !v.tagline().is_empty()
+    }
+    for v in light {
+        assert v.mode() is .Light
+        assert v.ui_theme() is .Light
+        assert !v.label().is_empty()
+        assert !v.tagline().is_empty()
+    }
+
+    // All 6 palettes have distinct canvas backgrounds.
+    let p_obs = vault.ui.palette_for(.Obsidian)
+    let p_mid = vault.ui.palette_for(.Midnight)
+    let p_car = vault.ui.palette_for(.Carbon)
+    let p_por = vault.ui.palette_for(.Porcelain)
+    let p_mis = vault.ui.palette_for(.Mist)
+    let p_san = vault.ui.palette_for(.Sand)
+    assert p_obs.bg != p_mid.bg && p_obs.bg != p_car.bg && p_mid.bg != p_car.bg
+    assert p_por.bg != p_mis.bg && p_por.bg != p_san.bg && p_mis.bg != p_san.bg
+    assert p_obs.bg != p_por.bg
+}
+
+test "ThemeChoice preserves remembered dark and light selections across mode toggles" {
+    let choice = vault.ui.ThemeChoice {}
+    assert choice.active() is .Obsidian
+
+    let picked_dark = choice.with_variant(.Carbon)
+    assert picked_dark.mode is .Dark
+    assert picked_dark.active() is .Carbon
+
+    let flipped_light = picked_dark.with_mode(.Light)
+    assert flipped_light.mode is .Light
+    assert flipped_light.active() is .Porcelain
+
+    let picked_light = flipped_light.with_variant(.Sand)
+    assert picked_light.active() is .Sand
+
+    let back_to_dark = picked_light.with_mode(.Dark)
+    assert back_to_dark.active() is .Carbon
+}
+
+test "Liquid Glass applies glass optics only to floating chrome while Material 3 stays tonal and flat" {
+    let p = vault.ui.palette_for(.Obsidian)
+
+    // Content cards stay flat solid surfaces on both platforms (no glass over content).
+    let ios_group = vault.ui.group_card_style(p, .IosLiquidGlass)
+    let m3_group = vault.ui.group_card_style(p, .AndroidMaterial3)
+    assert ios_group.glass is .Flat
+    assert ios_group.corners is .Squircle
+    assert m3_group.glass is .Flat
+    assert m3_group.corners is .Rounded
+
+    // Floating chrome uses real Liquid Glass optics on iOS and tonal surfaces on Android.
+    let ios_bar = vault.ui.floating_bar_style(p, .IosLiquidGlass, .Dark)
+    let m3_bar = vault.ui.floating_bar_style(p, .AndroidMaterial3, .Dark)
+    assert ios_bar.glass is .Pill
+    assert ios_bar.glass_rim is .Some(_)
+    assert ios_bar.corners is .Capsule
+    assert m3_bar.glass is .Flat
+    assert m3_bar.glass_rim is .None
+
+    // Scroll overscroll differs per OS.
+    assert vault.ui.scroll_overscroll(.IosLiquidGlass) is .None
+    assert vault.ui.scroll_overscroll(.AndroidMaterial3) is .Stretch
+}

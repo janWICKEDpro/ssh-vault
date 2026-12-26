@@ -1,0 +1,322 @@
+/// Platform-adaptive style primitives implementing Apple Liquid Glass on iOS and Material 3
+/// tonal surfaces on Android.
+///
+/// Key design laws enforced here:
+/// - iOS Liquid Glass (`PlatformStyle.IosLiquidGlass`):
+///   - Strict layer separation: Liquid Glass (`ui.Glass.Pill` / `.Surface` + `ui.GlassRim`) is
+///     reserved for floating toolbars, bottom action bars, and capsule controls.
+///   - Content layer (keys list, form sections) uses solid high-legibility surfaces with
+///     concentric `Squircle` radii (`20pt` outer, `12pt` inner) and never stacks glass on glass.
+/// - Android Material 3 (`PlatformStyle.AndroidMaterial3`):
+///   - Flat tonal surface elevation (`surface`, `surface_container`, `accent_container`),
+///     `16dp` rounded cards, `28dp` modal sheets, full stadium pills, `16dp` Extended FAB,
+///     and `ui.Overscroll.Stretch`.
+namespace vault.ui
+
+/// Optical specular rim used exclusively on floating iOS Liquid Glass controls.
+pub fn ios_glass_rim(mode: ThemeMode) -> ui.GlassRim {
+    match mode {
+        .Dark => ui.GlassRim {
+            width: 1.0,
+            glow_spread: 14.0,
+            glow: 0.10,
+            prism: 0.24,
+            sheen: 0.72,
+            corner: 0.36,
+            wash: 0.05,
+        },
+        .Light => ui.GlassRim {
+            width: 1.0,
+            glow_spread: 10.0,
+            glow: 0.06,
+            prism: 0.18,
+            sheen: 0.85,
+            corner: 0.30,
+            wash: 0.08,
+        },
+    }
+}
+
+/// Scroll container overscroll behavior matching each mobile OS.
+pub fn scroll_overscroll(platform: PlatformStyle) -> ui.Overscroll {
+    match platform {
+        .IosLiquidGlass => .None,
+        .AndroidMaterial3 => .Stretch,
+    }
+}
+
+/// Root screen canvas style incorporating platform margins and dynamic safe-area insets.
+pub fn canvas_style(p: Palette, insets: SafeInsets) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.bg),
+        pad: ui.Insets {
+            left: 18.0 + insets.left,
+            top: 16.0 + insets.top,
+            right: 18.0 + insets.right,
+            bottom: 16.0 + insets.bottom,
+            specified: true,
+        },
+    }
+}
+
+/// Content-layer grouped container (Tailscale/Rex style list box: never glass, clean contrast).
+pub fn group_card_style(p: Palette, platform: PlatformStyle) -> ui.Style {
+    match platform {
+        .IosLiquidGlass => ui.Style {
+            bg: .Some(p.surface),
+            border_w: 1.0,
+            border: .Some(p.border),
+            radius: 20.0,
+            corners: .Squircle,
+            clip_children: true,
+        },
+        .AndroidMaterial3 => ui.Style {
+            bg: .Some(p.surface),
+            border_w: 1.0,
+            border: .Some(p.border),
+            radius: 16.0,
+            corners: .Rounded,
+            clip_children: true,
+        },
+    }
+}
+
+/// Elevated sheet/card style for the Lock, Generate Key, Detail, and Appearance views.
+pub fn sheet_card_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
+    let shadow_alpha: f32 = if mode is .Dark { 0.34 } else { 0.10 }
+    match platform {
+        .IosLiquidGlass => ui.Style {
+            bg: .Some(p.surface_elevated),
+            border_w: 1.0,
+            border: .Some(p.border),
+            radius: 24.0,
+            corners: .Squircle,
+            pad: ui.Insets.all(20.0),
+            shadow_blur: 20.0,
+            shadow_dy: 6.0,
+            shadow_alpha,
+        },
+        .AndroidMaterial3 => ui.Style {
+            bg: .Some(p.surface_elevated),
+            border_w: 1.0,
+            border: .Some(p.border),
+            radius: 28.0,
+            corners: .Rounded,
+            pad: ui.Insets.all(20.0),
+            shadow_blur: 12.0,
+            shadow_dy: 3.0,
+            shadow_alpha,
+        },
+    }
+}
+
+/// Floating Liquid Glass pill bar on iOS; clean Material 3 bottom action row on Android.
+pub fn floating_bar_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
+    let shadow_alpha: f32 = if mode is .Dark { 0.42 } else { 0.14 }
+    match platform {
+        .IosLiquidGlass => ui.Style {
+            bg: .Some(p.glass_tint),
+            border_w: 1.0,
+            border: .Some(p.glass_rim),
+            corners: .Capsule,
+            pad: ui.Insets.xy(14.0, 10.0),
+            shadow_blur: 22.0,
+            shadow_dy: 8.0,
+            shadow_alpha,
+            glass: .Pill,
+            glass_rim: .Some(ios_glass_rim(mode)),
+        },
+        .AndroidMaterial3 => ui.Style {
+            bg: .Some(p.surface_container),
+            border_w: 0.0,
+            radius: 20.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(14.0, 10.0),
+        },
+    }
+}
+
+/// Small floating glass pill button (iOS header actions) vs tonal M3 pill button (Android).
+pub fn chrome_pill_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
+    let hover = ui.Color.over_srgb(p.surface_container, p.text, 0.06)
+    let pressed = ui.Color.over_srgb(p.surface_container, p.text, 0.12)
+    match platform {
+        .IosLiquidGlass => ui.Style {
+            bg: .Some(p.glass_tint),
+            hover_bg: .Some(ui.Color.over_srgb(p.glass_tint, p.text, 0.06)),
+            pressed_bg: .Some(ui.Color.over_srgb(p.glass_tint, p.text, 0.12)),
+            border_w: 1.0,
+            border: .Some(p.glass_rim),
+            color: .Some(p.text),
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+            corners: .Capsule,
+            pad: ui.Insets.xy(12.0, 7.0),
+            glass: .Pill,
+            glass_rim: .Some(ios_glass_rim(mode)),
+        },
+        .AndroidMaterial3 => ui.Style {
+            bg: .Some(p.surface_container),
+            hover_bg: .Some(hover),
+            pressed_bg: .Some(pressed),
+            color: .Some(p.text),
+            font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+            corners: .Capsule,
+            pad: ui.Insets.xy(14.0, 8.0),
+        },
+    }
+}
+
+/// Primary CTA button: capsule pill on iOS Liquid Glass, full stadium pill on Android Material 3.
+pub fn primary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
+    let hover = ui.Color.over_srgb(p.accent, p.accent_fg, 0.08)
+    let pressed = ui.Color.over_srgb(p.accent, p.accent_fg, 0.16)
+    let pad = match platform {
+        .IosLiquidGlass => ui.Insets.xy(18.0, 11.0),
+        .AndroidMaterial3 => ui.Insets.xy(20.0, 11.0),
+    }
+    ui.Style {
+        bg: .Some(p.accent),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        color: .Some(p.accent_fg),
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+        corners: .Capsule,
+        pad,
+    }
+}
+
+/// Material 3 Extended FAB (`16dp` rounded, `accent_container`) vs iOS Liquid Glass primary pill.
+pub fn fab_style(p: Palette, platform: PlatformStyle, mode: ThemeMode) -> ui.Style {
+    let shadow_alpha: f32 = if mode is .Dark { 0.36 } else { 0.16 }
+    match platform {
+        .IosLiquidGlass => ui.Style {
+            bg: .Some(p.accent),
+            hover_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.08)),
+            pressed_bg: .Some(ui.Color.over_srgb(p.accent, p.accent_fg, 0.16)),
+            color: .Some(p.accent_fg),
+            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+            corners: .Capsule,
+            pad: ui.Insets.xy(20.0, 12.0),
+            shadow_blur: 14.0,
+            shadow_dy: 4.0,
+            shadow_alpha,
+        },
+        .AndroidMaterial3 => ui.Style {
+            bg: .Some(p.accent_container),
+            hover_bg: .Some(ui.Color.over_srgb(p.accent_container, p.accent_container_fg, 0.08)),
+            pressed_bg: .Some(ui.Color.over_srgb(p.accent_container, p.accent_container_fg, 0.14)),
+            color: .Some(p.accent_container_fg),
+            font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+            radius: 16.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(20.0, 14.0),
+            shadow_blur: 10.0,
+            shadow_dy: 3.0,
+            shadow_alpha,
+        },
+    }
+}
+
+/// Tonal secondary action button (Copy, Cancel, Back).
+pub fn secondary_button_style(p: Palette, platform: PlatformStyle) -> ui.Style {
+    let bg = p.surface_container
+    let hover = ui.Color.over_srgb(bg, p.text, 0.06)
+    let pressed = ui.Color.over_srgb(bg, p.text, 0.12)
+    let corners = match platform {
+        .IosLiquidGlass => ui.CornerShape.Capsule,
+        .AndroidMaterial3 => ui.CornerShape.Capsule,
+    }
+    ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(hover),
+        pressed_bg: .Some(pressed),
+        border_w: 1.0,
+        border: .Some(p.border),
+        color: .Some(p.text),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        corners,
+        pad: ui.Insets.xy(14.0, 8.0),
+    }
+}
+
+/// Tonal danger button used for key deletion and delete confirmation.
+pub fn danger_button_style(p: Palette) -> ui.Style {
+    ui.Style {
+        bg: .Some(p.danger_bg),
+        hover_bg: .Some(ui.Color.over_srgb(p.danger_bg, p.danger, 0.10)),
+        pressed_bg: .Some(ui.Color.over_srgb(p.danger_bg, p.danger, 0.20)),
+        border_w: 1.0,
+        border: .Some(p.danger.with_alpha(0.30)),
+        color: .Some(p.danger),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        corners: .Capsule,
+        pad: ui.Insets.xy(14.0, 8.0),
+    }
+}
+
+/// Compact selectable filter or role chip.
+pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style {
+    let corners = match platform {
+        .IosLiquidGlass => ui.CornerShape.Capsule,
+        .AndroidMaterial3 => ui.CornerShape.Rounded,
+    }
+    let radius: f32 = match platform {
+        .IosLiquidGlass => 0.0,
+        .AndroidMaterial3 => 10.0,
+    }
+    if active {
+        ui.Style {
+            bg: .Some(p.accent_container),
+            border_w: 1.0,
+            border: .Some(p.accent.with_alpha(0.45)),
+            color: .Some(p.accent_container_fg),
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
+            radius,
+            corners,
+            pad: ui.Insets.xy(11.0, 6.0),
+        }
+    } else {
+        ui.Style {
+            bg: .Some(p.surface_container),
+            hover_bg: .Some(ui.Color.over_srgb(p.surface_container, p.text, 0.05)),
+            border_w: 1.0,
+            border: .Some(p.border),
+            color: .Some(p.muted),
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+            radius,
+            corners,
+            pad: ui.Insets.xy(11.0, 6.0),
+        }
+    }
+}
+
+/// Concentric text input field style matching outer card geometry.
+pub fn field_style(p: Palette, platform: PlatformStyle) -> ui.Style {
+    let (radius, corners) = match platform {
+        .IosLiquidGlass => (12.0, ui.CornerShape.Squircle),
+        .AndroidMaterial3 => (12.0, ui.CornerShape.Rounded),
+    }
+    ui.Style {
+        bg: .Some(p.bg),
+        border_w: 1.0,
+        border: .Some(p.border),
+        radius,
+        corners,
+        pad: ui.Insets.xy(14.0, 10.0),
+        color: .Some(p.text),
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR),
+    }
+}
+
+/// Subtle hairline divider inside grouped lists (Tailscale/Rex row separator).
+pub fn row_divider_style(p: Palette) -> ui.Style {
+    ui.Style { bg: .Some(p.divider) }
+}
+
+/// Compact Tailscale-style live status indicator dot.
+pub fn status_dot_style(color: ui.Color) -> ui.Style {
+    ui.Style {
+        bg: .Some(color),
+        corners: .Circle,
+    }
+}
