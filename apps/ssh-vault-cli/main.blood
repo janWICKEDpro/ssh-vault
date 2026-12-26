@@ -85,7 +85,7 @@ priv fn save_doc(
 }
 
 /// Runs one parsed [[Command]] against the provided vault, crypto, storage, and sync services.
-pub fn run_command(cmd: Command)
+pub fn run_command(move cmd: Command)
     needs { vault.Crypto, vault.store.Store, vault.sync.Transport, std.sys.Random, std.sys.Clock, std.sys.Stdio }
     fails { vault.Error, vault.store.Error, std.sys.IoError }
 {

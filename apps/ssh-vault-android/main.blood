@@ -26,7 +26,7 @@ priv fn dispatch_text_if_ime(
     mut s: Session,
     kind: u32,
     text: [u8],
-) -> bool needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
+) -> bool {
     if kind != ui.engine.EV_COMMIT && kind != ui.engine.EV_PREEDIT {
         return false
     }
@@ -38,15 +38,7 @@ priv fn dispatch_text_if_ime(
     } else {
         ui.Input.Commit { text: utf8, composed: false }
     }
-    s.surface.inner.window.input_with(
-        mut s.model,
-        move input,
-        vault.ui.draw,
-        |mut m, move msg, move cmds| {
-            vault.ui.apply(mut m, move msg, mut cmds)
-            move cmds
-        },
-    )
+    s.surface.inner.window.input_with(mut s.model, input, vault.ui.draw, vault.ui.on)
     true
 }
 
@@ -65,40 +57,36 @@ priv fn route_event(
     } else {
         s.surface.inner.window.prefer(.Full)
     }
-    if dispatch_text_if_ime(mut s, kind, text) {
-        return
-    }
-    // Predictive Back / hardware Escape navigates back from Generate or Detail before leaving.
-    if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
-        match s.model.screen {
-            .Generate => {
-                let cmds = ui.Cmds.new<vault.ui.Msg>()
-                vault.ui.apply(mut s.model, .CancelGenerate, mut cmds)
-                s.surface.inner.window.invalidate()
-                s.surface.inner.window.key_handled = true
-                return
+    if !dispatch_text_if_ime(mut s, kind, text) {
+        let handled_back = if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
+            match s.model.screen {
+                .Generate => {
+                    let cmds = ui.Cmds.new<vault.ui.Msg>()
+                    let _ = vault.ui.on(mut s.model, .CancelGenerate, move cmds)
+                    s.surface.inner.window.invalidate()
+                    s.surface.inner.window.key_handled = true
+                    true
+                }
+                .Detail { .. } => {
+                    let cmds = ui.Cmds.new<vault.ui.Msg>()
+                    let _ = vault.ui.on(mut s.model, .BackToKeys, move cmds)
+                    s.surface.inner.window.invalidate()
+                    s.surface.inner.window.key_handled = true
+                    true
+                }
+                _ => false,
             }
-            .Detail { .. } => {
-                let cmds = ui.Cmds.new<vault.ui.Msg>()
-                vault.ui.apply(mut s.model, .BackToKeys, mut cmds)
-                s.surface.inner.window.invalidate()
-                s.surface.inner.window.key_handled = true
-                return
-            }
-            _ => {}
+        } else {
+            false
+        }
+        if !handled_back {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(mut s.surface.inner.window, mut s.model, ev, vault.ui.draw, vault.ui.on)
         }
     }
-    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-    ui.android.route_with(
-        mut s.surface.inner.window,
-        mut s.model,
-        ev,
-        vault.ui.draw,
-        |mut m, move msg, move cmds| {
-            vault.ui.apply(mut m, move msg, mut cmds)
-            move cmds
-        },
-    )
+    if vault.ui.flush_ops(mut s.model) {
+        s.surface.inner.window.invalidate()
+    }
 }
 
 priv fn editor_budget(s: Session) -> u32 {

@@ -169,7 +169,7 @@ pub fn pack_snapshot(
         vault_id: vault_id.clone(),
         base_revision,
         next_revision,
-        device_id,
+        device_id: device_id.clone(),
         encrypted_envelope_b64: std.enc.base64_str(envelope, .Standard),
     }
 }

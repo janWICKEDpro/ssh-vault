@@ -27,7 +27,7 @@ priv fn dispatch_text_if_ime(
     mut s: Session,
     kind: u32,
     text: [u8],
-) -> bool needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
+) -> bool {
     if kind != ui.engine.EV_COMMIT && kind != ui.engine.EV_PREEDIT {
         return false
     }
@@ -39,15 +39,7 @@ priv fn dispatch_text_if_ime(
     } else {
         ui.Input.Commit { text: utf8, composed: false }
     }
-    s.surface.window.input_with(
-        mut s.model,
-        move input,
-        vault.ui.draw,
-        |mut m, move msg, move cmds| {
-            vault.ui.apply(mut m, move msg, mut cmds)
-            move cmds
-        },
-    )
+    s.surface.window.input_with(mut s.model, input, vault.ui.draw, vault.ui.on)
     true
 }
 
@@ -66,20 +58,13 @@ priv fn route_event(
     } else {
         s.surface.window.prefer(.Full)
     }
-    if dispatch_text_if_ime(mut s, kind, text) {
-        return
+    if !dispatch_text_if_ime(mut s, kind, text) {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        ui.ios.route_with(mut s.surface.window, mut s.model, ev, vault.ui.draw, vault.ui.on)
     }
-    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-    ui.ios.route_with(
-        mut s.surface.window,
-        mut s.model,
-        ev,
-        vault.ui.draw,
-        |mut m, move msg, move cmds| {
-            vault.ui.apply(mut m, move msg, mut cmds)
-            move cmds
-        },
-    )
+    if vault.ui.flush_ops(mut s.model) {
+        s.surface.window.invalidate()
+    }
 }
 
 priv fn editor_budget(s: Session) -> u32 {

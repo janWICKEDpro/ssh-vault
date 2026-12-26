@@ -4,7 +4,7 @@ namespace vault.ui_tests
 
 priv fn apply_step(mut m: vault.ui.Model, move msg: vault.ui.Msg) needs { vault.Crypto, std.sys.Random, std.sys.Clock } {
     let cmds = ui.Cmds.new<vault.ui.Msg>()
-    vault.ui.apply(mut m, move msg, mut cmds)
+    let _ = vault.ui.apply(mut m, move msg, move cmds)
 }
 
 test "full mobile user journey: create vault, generate key with role, copy, native share, lock, and unlock" {
