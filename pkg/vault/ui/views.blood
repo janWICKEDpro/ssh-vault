@@ -394,7 +394,7 @@ priv fn draw_keys_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
     })
 
     let name_st = v.style(ui.Style {
-        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD),
+        font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD),
         color: .Some(p.text),
         text_trim: .Cap,
     })
@@ -548,9 +548,9 @@ priv fn draw_keys_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
             .IosLiquidGlass => {
                 let sh_st = v.style(ios_glass_shadow_style(mode, 27.0, .Capsule))
                 let wrap_st = v.style(ui.Style { overlay: true, blocks_input: false })
-                v.stack("fab_wrap", ui.Box { w: .Fixed(138.0), h: .Fixed(54.0), style: wrap_st }) { mut v =>
-                    v.rect("fab_sh", ui.Box { w: .Fixed(138.0), h: .Fixed(54.0), style: sh_st })
-                    v.row("new_key_btn", ui.Box { w: .Fixed(138.0), h: .Fixed(54.0), align: .Center, justify: .Center, gap: 8.0, style: fab_st }) { mut v =>
+                v.stack("fab_wrap", ui.Box { w: .Fixed(144.0), h: .Fixed(54.0), style: wrap_st }) { mut v =>
+                    v.rect("fab_sh", ui.Box { w: .Fixed(144.0), h: .Fixed(54.0), style: sh_st })
+                    v.row("new_key_btn", ui.Box { w: .Fixed(144.0), h: .Fixed(54.0), align: .Center, justify: .Center, gap: 8.0, style: fab_st }) { mut v =>
                         v.on_click(.OpenGenerate)
                         draw_icon(mut v, "fab_plus", s.platform, .Plus, 18.0, p.accent_fg, true)
                         v.text("fab_lbl", "New Key", fab_lbl_st)
@@ -586,13 +586,15 @@ priv fn draw_key_row(
     let dot_st = v.style(status_dot_style(rc))
 
     v.col("key_${rec.id.value}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: row_st }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             v.on_click(.OpenDetail(rec.id.value.clone()))
             v.rect("rdot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot_st })
-            v.text("name", compact_label(rec.label, 18u64), name_st)
+            v.text("name", compact_label(rec.label, 14u64), name_st)
             v.space()
-            draw_role_pill(mut v, "role", rec.role, p, is_dark)
-            draw_icon(mut v, "chev", platform, .ChevronRight, 13.0, p.muted, false)
+            v.row("meta", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                draw_role_pill(mut v, "role", rec.role, p, is_dark)
+                draw_icon(mut v, "chev", platform, .ChevronRight, 13.0, p.muted, false)
+            }
         }
 
         v.row("bot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>

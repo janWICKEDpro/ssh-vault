@@ -139,8 +139,8 @@ test "Liquid Glass applies glass optics only to floating chrome while Material 3
     assert last.radii == .Some(ui.CornerRadii.new(8.0, 8.0, 24.0, 24.0))
 
     // Compact formatters keep mobile key rows bounded.
-    assert vault.ui.compact_fingerprint("SHA256:abcdefghijklmnopqrstuvwxyz0123456789") == "SHA256:abcde..6789"
-    assert vault.ui.compact_label("super-long-production-bastion-key-name", 18u64).len() <= 18u64
+    assert vault.ui.compact_fingerprint("SHA256:abcdefghijklmnopqrstuvwxyz0123456789") == "SHA256:abc..6789"
+    assert vault.ui.compact_label("super-long-production-bastion-key-name", 14u64).len() <= 14u64
 
     // Scroll overscroll differs per OS.
     assert vault.ui.scroll_overscroll(.IosLiquidGlass) is .None

@@ -411,8 +411,8 @@ pub fn role_color(p: Palette, role: vault.Role) -> ui.Color {
 
 /// Shortens an OpenSSH SHA-256 fingerprint to fit comfortably alongside row actions on 360dp phones.
 pub fn compact_fingerprint(fp: str) -> str {
-    if fp.len() <= 18u64 { return fp.clone() }
-    let head_end = fp.floor_char_boundary(12u64)
+    if fp.len() <= 16u64 { return fp.clone() }
+    let head_end = fp.floor_char_boundary(10u64)
     let tail_start = fp.floor_char_boundary(fp.len() - 4u64)
     let head = fp[0u64..head_end]
     let tail = fp[tail_start..fp.len()]
