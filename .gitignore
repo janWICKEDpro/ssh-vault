@@ -16,6 +16,7 @@ platform/ios/DerivedData/
 platform/android/.gradle/
 platform/android/build/
 platform/android/app/build/
+platform/android/app/.cxx/
 platform/android/app/src/main/jniLibs/
 platform/android/app/src/main/java/org/bloodlang/
 platform/android/local.properties
