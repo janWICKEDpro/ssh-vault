@@ -16,6 +16,11 @@ priv fn step_and_lint(
 ) {
     let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
     let findings = ui.lint_layout(scene, ui.LayoutLintConfig.strict())
+    if !findings.is_empty() {
+        for f in findings {
+            dbg(f)
+        }
+    }
     assert findings.is_empty()
 }
 

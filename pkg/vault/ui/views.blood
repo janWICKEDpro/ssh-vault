@@ -142,6 +142,25 @@ priv fn draw_secondary_chip(mut v: ui.View<Msg>, key: str, label: str, p: Palett
     }
 }
 
+/// Crisp filled dot rendered via `canvas_static` so rounded pill padding symmetry accounts
+/// for both the dot and trailing label.
+priv fn draw_dot(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color, overlay: bool) {
+    let r = size * 0.25
+    let st = ui.canvas.StrokeStyle { width: size * 0.5, ink: color, caps: ui.CAP_ROUND }
+    let box_sz = ui.Size { w: size, h: size }
+    if overlay {
+        let ov = v.style(ui.Style { overlay: true, blocks_input: false })
+        v.canvas_static_styled(key, box_sz, ov, |mut c| {
+            c.set_overlay(true)
+            c.arc(ui.canvas.Pt.new(size * 0.5, size * 0.5), r, 0.0, 6.2831853, st)
+        })
+    } else {
+        v.canvas_static(key, box_sz, |mut c| {
+            c.arc(ui.canvas.Pt.new(size * 0.5, size * 0.5), r, 0.0, 6.2831853, st)
+        })
+    }
+}
+
 /// Harmonized palette-colored micro-pill for an SSH key's assigned role.
 priv fn draw_role_pill(mut v: ui.View<Msg>, key: str, role: vault.Role, p: Palette, is_dark: bool) {
     let rc = role_color(p, role)
@@ -151,16 +170,15 @@ priv fn draw_role_pill(mut v: ui.View<Msg>, key: str, role: vault.Role, p: Palet
         border_w: 1.0,
         border: .Some(rc.with_alpha(0.30)),
         corners: .Capsule,
-        pad: ui.Insets.xy(8.0, 4.0),
+        pad: ui.Insets.xy(9.0, 4.0),
     })
-    let dot_st = v.style(status_dot_style(rc))
     let txt_st = v.style(ui.Style {
         font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD),
         color: .Some(rc),
         text_trim: .Cap,
     })
     v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0, style: pill_st }) { mut v =>
-        v.rect("${key}_dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
+        draw_dot(mut v, "${key}_dot", 6.0, rc, false)
         v.text("${key}_lbl", role.label(), txt_st)
     }
 }
@@ -184,12 +202,6 @@ priv fn draw_floating_toast(s: Model, p: Palette, mut v: ui.View<Msg>) {
     })
     let pill_st = v.style(toast_style(p, s.platform, mode, s.banner_is_error))
     let dot_c = if s.banner_is_error { p.danger } else { p.secondary }
-    let dot_st = v.style(ui.Style {
-        bg: .Some(dot_c),
-        corners: .Circle,
-        overlay: true,
-        blocks_input: false,
-    })
     let txt_st = v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
         color: .Some(p.text),
@@ -204,7 +216,7 @@ priv fn draw_floating_toast(s: Model, p: Palette, mut v: ui.View<Msg>) {
             ui.Box { w: .Hug, h: .Hug, max_w: 320.0, align: .Center, gap: 8.0, style: pill_st },
         ) { mut v =>
             v.on_click(.DismissBanner)
-            v.rect("toast_dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+            draw_dot(mut v, "toast_dot", 7.0, dot_c, true)
             v.text("toast_text", s.banner, txt_st)
         }
     }
@@ -780,7 +792,6 @@ priv fn draw_role_grid(
                         pad: ui.Insets.xy(6.0, 8.0),
                         ..base
                     })
-                    let dot_st = v.style(status_dot_style(rc))
                     let txt_st = v.style(ui.Style {
                         font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
                         color: .Some(if active { rc } else { p.text_secondary }),
@@ -796,7 +807,7 @@ priv fn draw_role_grid(
                         ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, justify: .Center, gap: 5.0, style: pill_st },
                     ) { mut v =>
                         v.on_click(move msg)
-                        v.rect("d", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
+                        draw_dot(mut v, "d", 6.0, rc, false)
                         v.text("t", r.label(), txt_st)
                     }
                 }
@@ -1041,6 +1052,7 @@ priv fn draw_appearance_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
         bg: .Some(p.accent),
         color: .Some(p.accent_fg),
         font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Center),
         text_trim: .Cap,
         corners: .Capsule,
         animate: true,
@@ -1049,6 +1061,7 @@ priv fn draw_appearance_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
         color: .Some(p.text_secondary),
         hover_bg: .Some(ui.Color.over_srgb(p.surface_pill, p.text, 0.05)),
         font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
         text_trim: .Cap,
         corners: .Capsule,
         animate: true,
