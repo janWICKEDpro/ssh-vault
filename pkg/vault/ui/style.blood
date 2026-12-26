@@ -292,15 +292,15 @@ pub fn chip_style(p: Palette, platform: PlatformStyle, active: bool) -> ui.Style
 
 /// Concentric text input field style matching outer card geometry.
 pub fn field_style(p: Palette, platform: PlatformStyle) -> ui.Style {
-    let (radius, corners) = match platform {
-        .IosLiquidGlass => (12.0, ui.CornerShape.Squircle),
-        .AndroidMaterial3 => (12.0, ui.CornerShape.Rounded),
+    let corners = match platform {
+        .IosLiquidGlass => ui.CornerShape.Squircle,
+        .AndroidMaterial3 => ui.CornerShape.Rounded,
     }
     ui.Style {
         bg: .Some(p.bg),
         border_w: 1.0,
         border: .Some(p.border),
-        radius,
+        radius: 12.0,
         corners,
         pad: ui.Insets.xy(14.0, 10.0),
         color: .Some(p.text),
