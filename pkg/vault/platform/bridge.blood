@@ -32,6 +32,9 @@ pub enum Action {
     SaveVaultEnvelope {
         envelope_b64: str,
     },
+    /// Permanently delete the encrypted vault envelope from device storage after explicit
+    /// destructive vault reset confirmation.
+    DeleteVaultEnvelope,
     /// Request biometric authentication before unlocking the vault.
     RequestBiometricUnlock {
         reason: str,

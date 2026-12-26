@@ -16,7 +16,8 @@ test "ActionQueue preserves FIFO order and round-trips actions through JSON" {
         public_key_line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA test@ssh-vault",
     })
     q.push(.HapticSuccess)
-    assert q.len() == 3u64
+    q.push(.DeleteVaultEnvelope)
+    assert q.len() == 4u64
 
     let .Some(first) = q.pop_front() else { assert false; return }
     let encoded_first = first.to_json()
@@ -29,6 +30,10 @@ test "ActionQueue preserves FIFO order and round-trips actions through JSON" {
 
     let .Some(third) = q.pop_front() else { assert false; return }
     assert third is .HapticSuccess
+
+    let .Some(fourth) = q.pop_front() else { assert false; return }
+    let decoded_fourth = vault.platform.Action.from_json(fourth.to_json())?
+    assert decoded_fourth is .DeleteVaultEnvelope
     assert q.is_empty()
     assert q.pop_front() is .None
 }

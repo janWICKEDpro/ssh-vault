@@ -52,12 +52,17 @@ pub enum Msg {
     BackToKeys,
     ReassignRole { key_id: str, role: vault.Role },
     CopyPublicKey(str),
+    CopyFingerprint(str),
     SharePublicKey(str),
     RequestInlineDelete(str),
     CancelInlineDelete,
     PromptDelete(str),
     CancelDelete,
     ConfirmDelete(str),
+    OpenResetVault,
+    ResetConfirmChanged(str),
+    CancelResetVault,
+    ConfirmResetVault,
     DismissBanner,
 }
 
@@ -96,9 +101,13 @@ pub struct Model {
     pub sync_status: vault.sync.Status = vault.sync.Status {},
     /// Active role filter in the keys list.
     pub filter: RoleFilter = .All,
-    /// Optional key ID currently showing inline Delete confirmation directly in the Keys list.
+    /// Optional key ID currently showing delete confirmation modal.
     pub pending_delete_id: Option<str> = .None,
-    /// Passphrase field input on the lock screen (cleared on unlock/lock).
+    /// Whether the destructive Reset Vault warning overlay is currently open.
+    pub confirm_reset: bool = false,
+    /// Confirmation input inside the Reset Vault warning (`RESET` required to unlock erase).
+    pub reset_confirm_input: str = "",
+    /// Passphrase field input on the lock screen (cleared on unlock/lock/reset).
     pub passphrase_input: str = "",
     /// Active passphrase kept strictly in-memory while unlocked so newly generated keys can
     /// derive the per-key wrapping key and reseal the envelope; cleared on `LockVault`.
@@ -204,9 +213,38 @@ pub fn Model.is_unlocked(m: Model) -> bool {
     m.doc is .Some(_)
 }
 
-/// Whether an inner screen is open and Back / Escape should close it rather than exit the app.
+/// Whether an inner screen or modal overlay is open and Back / Escape should close it.
 pub fn Model.can_navigate_back(m: Model) -> bool {
-    m.screen is .Generate | .Detail { .. } | .Appearance { .. }
+    m.confirm_reset
+        || m.pending_delete_id is .Some(_)
+        || m.screen is .Generate | .Detail { .. } | .Appearance { .. }
+}
+
+/// Number of keys currently loaded while unlocked (0 when locked or empty).
+pub fn Model.key_count(m: Model) -> u64 {
+    match m.doc {
+        .Some(doc) => doc.keys.len(),
+        .None => 0u64,
+    }
+}
+
+priv fn ascii_upper(b: u8) -> u8 {
+    if b >= 'a' && b <= 'z' { b - 32u8 } else { b }
+}
+
+priv fn is_reset_phrase(raw: str) -> bool {
+    let t = raw.trim()
+    if t.len() != 5u64 { return false }
+    ascii_upper(t.byte(0u64)) == 'R'
+        && ascii_upper(t.byte(1u64)) == 'E'
+        && ascii_upper(t.byte(2u64)) == 'S'
+        && ascii_upper(t.byte(3u64)) == 'E'
+        && ascii_upper(t.byte(4u64)) == 'T'
+}
+
+/// Whether the user has typed the required `RESET` confirmation phrase to erase the vault.
+pub fn Model.reset_confirmed(m: Model) -> bool {
+    is_reset_phrase(m.reset_confirm_input)
 }
 
 priv fn set_notice(mut m: Model, text: str) {
@@ -310,6 +348,8 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.draft_comment = ""
             m.draft_custom_role = ""
             m.pending_delete_id = .None
+            m.confirm_reset = false
+            m.reset_confirm_input = ""
             m.filter = .All
             m.pending_ops.clear()
             m.screen = .Locked
@@ -374,7 +414,19 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 public_key_line: rec.public_key_line.clone(),
             })
             m.actions.push(.HapticSuccess)
-            set_notice(mut m, "Copied public key for ${rec.label}")
+            set_notice(mut m, "Copied ${rec.label}")
+        }
+        .CopyFingerprint(key_id) => {
+            let .Some(rec) = find_unlocked_key(m, key_id) else {
+                set_error(mut m, "Key not found")
+                return move cmds
+            }
+            m.actions.push(.CopyPublicKey {
+                label: "${rec.label} fingerprint",
+                public_key_line: rec.fingerprint.clone(),
+            })
+            m.actions.push(.HapticSuccess)
+            set_notice(mut m, "Copied fingerprint")
         }
         .SharePublicKey(key_id) => {
             let .Some(rec) = find_unlocked_key(m, key_id) else {
@@ -387,7 +439,7 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 fingerprint: rec.fingerprint.clone(),
                 public_key_line: rec.public_key_line.clone(),
             })
-            set_notice(mut m, "Sharing public key for ${rec.label}")
+            set_notice(mut m, "Sharing ${rec.label}")
         }
         .RequestInlineDelete(key_id) => {
             m.pending_delete_id = .Some(key_id)
@@ -396,9 +448,13 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             m.pending_delete_id = .None
         }
         .PromptDelete(key_id) => {
-            m.screen = .Detail { key_id, confirm_delete: true }
+            m.pending_delete_id = .Some(key_id.clone())
+            if m.screen is .Detail { .. } {
+                m.screen = .Detail { key_id, confirm_delete: true }
+            }
         }
         .CancelDelete => {
+            m.pending_delete_id = .None
             if m.screen is .Detail { key_id, .. } {
                 m.screen = .Detail { key_id: key_id.clone(), confirm_delete: false }
             }
@@ -406,6 +462,46 @@ pub fn on(mut m: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .ConfirmDelete(key_id) => {
             m.pending_delete_id = .None
             m.pending_ops.push(.ConfirmDelete { key_id })
+        }
+        .OpenResetVault => {
+            if !m.has_existing_vault() && !m.is_unlocked() { return move cmds }
+            m.pending_delete_id = .None
+            m.confirm_reset = true
+            m.reset_confirm_input = ""
+            m.banner = ""
+            m.banner_is_error = false
+        }
+        .ResetConfirmChanged(val) => {
+            m.reset_confirm_input = val
+        }
+        .CancelResetVault => {
+            m.confirm_reset = false
+            m.reset_confirm_input = ""
+        }
+        .ConfirmResetVault => {
+            if !m.confirm_reset || !m.reset_confirmed() {
+                set_error(mut m, "Type RESET to confirm")
+                return move cmds
+            }
+            m.doc = .None
+            m.header = .None
+            m.sealed_envelope_b64 = ""
+            m.active_passphrase = ""
+            m.passphrase_input = ""
+            m.draft_label = ""
+            m.draft_comment = ""
+            m.draft_custom_role = ""
+            m.pending_delete_id = .None
+            m.confirm_reset = false
+            m.reset_confirm_input = ""
+            m.filter = .All
+            m.pending_ops.clear()
+            m.sync_status = vault.sync.Status {}
+            m.screen = .Locked
+            m.snapshot_dirty = true
+            m.actions.push(.DeleteVaultEnvelope)
+            m.actions.push(.HapticSuccess)
+            set_notice(mut m, "Vault erased")
         }
     }
     move cmds

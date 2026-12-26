@@ -79,29 +79,43 @@ priv fn route_event(
     }
     if !dispatch_text_if_ime(mut s, kind, text) {
         let handled_back = if kind == ui.engine.EV_KEY && a == ui.engine.HOST_KEY_ESCAPE {
-            match s.model.screen {
-                .Generate => {
-                    let cmds = ui.Cmds.new<vault.ui.Msg>()
-                    let _ = vault.ui.on(mut s.model, .CancelGenerate, move cmds)
-                    s.surface.inner.window.invalidate()
-                    s.surface.inner.window.key_handled = true
-                    true
+            if s.model.confirm_reset {
+                let cmds = ui.Cmds.new<vault.ui.Msg>()
+                let _ = vault.ui.on(mut s.model, .CancelResetVault, move cmds)
+                s.surface.inner.window.invalidate()
+                s.surface.inner.window.key_handled = true
+                true
+            } else if s.model.pending_delete_id is .Some(_) {
+                let cmds = ui.Cmds.new<vault.ui.Msg>()
+                let _ = vault.ui.on(mut s.model, .CancelInlineDelete, move cmds)
+                s.surface.inner.window.invalidate()
+                s.surface.inner.window.key_handled = true
+                true
+            } else {
+                match s.model.screen {
+                    .Generate => {
+                        let cmds = ui.Cmds.new<vault.ui.Msg>()
+                        let _ = vault.ui.on(mut s.model, .CancelGenerate, move cmds)
+                        s.surface.inner.window.invalidate()
+                        s.surface.inner.window.key_handled = true
+                        true
+                    }
+                    .Detail { .. } => {
+                        let cmds = ui.Cmds.new<vault.ui.Msg>()
+                        let _ = vault.ui.on(mut s.model, .BackToKeys, move cmds)
+                        s.surface.inner.window.invalidate()
+                        s.surface.inner.window.key_handled = true
+                        true
+                    }
+                    .Appearance { .. } => {
+                        let cmds = ui.Cmds.new<vault.ui.Msg>()
+                        let _ = vault.ui.on(mut s.model, .CloseAppearance, move cmds)
+                        s.surface.inner.window.invalidate()
+                        s.surface.inner.window.key_handled = true
+                        true
+                    }
+                    _ => false,
                 }
-                .Detail { .. } => {
-                    let cmds = ui.Cmds.new<vault.ui.Msg>()
-                    let _ = vault.ui.on(mut s.model, .BackToKeys, move cmds)
-                    s.surface.inner.window.invalidate()
-                    s.surface.inner.window.key_handled = true
-                    true
-                }
-                .Appearance { .. } => {
-                    let cmds = ui.Cmds.new<vault.ui.Msg>()
-                    let _ = vault.ui.on(mut s.model, .CloseAppearance, move cmds)
-                    s.surface.inner.window.invalidate()
-                    s.surface.inner.window.key_handled = true
-                    true
-                }
-                _ => false,
             }
         } else {
             false

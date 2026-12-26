@@ -142,3 +142,87 @@ test "Appearance picker cycles all 6 Light and Dark themes across Liquid Glass a
         assert model.screen is .Locked
     }
 }
+
+test "destructive vault reset requires RESET confirmation, wipes all keys, emits DeleteVaultEnvelope, and allows creating a new vault" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev } {
+        let model = vault.ui.Model.new_for(.AndroidMaterial3, vault.KdfConfig.test_fast())
+        let scene = ui.Scene.open<vault.ui.Msg>(256u64, 390.0, 844.0)
+        let shell = ui.FakeShell {}
+
+        // 1. Create a vault, pick a custom theme, and generate a key.
+        apply_step(mut model, .SelectThemeVariant(.Carbon))
+        apply_step(mut model, .PassphraseChanged("old-secret-passphrase"))
+        apply_step(mut model, .UnlockOrCreateVault)
+        apply_step(mut model, .OpenGenerate)
+        apply_step(mut model, .DraftLabelChanged("prod-cluster"))
+        apply_step(mut model, .SelectDraftRole(.Production))
+        apply_step(mut model, .SubmitGenerate)
+        assert model.key_count() == 1u64
+        while model.actions.pop_front() is .Some(_) {}
+
+        // 2. Open destructive Reset Vault modal from Appearance/Settings.
+        apply_step(mut model, .OpenAppearance)
+        apply_step(mut model, .OpenResetVault)
+        assert model.confirm_reset
+        assert model.can_navigate_back()
+        assert !model.reset_confirmed()
+        let _ = scene.step_with(model, mut shell, ui.OutlineText {}, vault.ui.draw)
+
+        // 3. Premature ConfirmResetVault without typing RESET must NOT wipe the vault.
+        apply_step(mut model, .ConfirmResetVault)
+        assert model.confirm_reset
+        assert model.is_unlocked()
+        assert model.key_count() == 1u64
+        assert model.has_existing_vault()
+        assert model.banner_is_error
+
+        // 4. Typing a wrong word still keeps the vault safe.
+        apply_step(mut model, .ResetConfirmChanged("delete"))
+        assert !model.reset_confirmed()
+        apply_step(mut model, .ConfirmResetVault)
+        assert model.key_count() == 1u64
+
+        // 5. Typing RESET (case-insensitive) unlocks erase, wipes all keys, emits DeleteVaultEnvelope,
+        //    preserves the user's chosen theme, and transitions to fresh Create Vault state.
+        apply_step(mut model, .ResetConfirmChanged("  reset  "))
+        assert model.reset_confirmed()
+        apply_step(mut model, .ConfirmResetVault)
+
+        assert !model.confirm_reset
+        assert !model.is_unlocked()
+        assert !model.has_existing_vault()
+        assert model.key_count() == 0u64
+        assert model.screen is .Locked
+        assert model.theme_choice.active() is .Carbon
+
+        let saw_delete = false
+        while model.actions.pop_front() is .Some(act) {
+            if act is .DeleteVaultEnvelope { saw_delete = true }
+        }
+        assert saw_delete
+
+        // Snapshot after reset must hold no encrypted envelope bytes.
+        let snap = model.to_snapshot_bytes()
+        let restored = vault.ui.Model.from_snapshot_for(snap.view_of(), .AndroidMaterial3, vault.KdfConfig.test_fast())
+        assert !restored.has_existing_vault()
+        assert restored.theme_choice.active() is .Carbon
+
+        // 6. User can immediately create a brand-new vault with a new passphrase.
+        apply_step(mut model, .PassphraseChanged("brand-new-passphrase"))
+        apply_step(mut model, .UnlockOrCreateVault)
+        assert model.is_unlocked()
+        assert model.has_existing_vault()
+        assert model.key_count() == 0u64
+
+        // 7. Also verify reset works from the Locked screen (forgotten passphrase recovery).
+        apply_step(mut model, .LockVault)
+        assert !model.is_unlocked()
+        assert model.has_existing_vault()
+        apply_step(mut model, .OpenResetVault)
+        assert model.confirm_reset
+        apply_step(mut model, .ResetConfirmChanged("RESET"))
+        apply_step(mut model, .ConfirmResetVault)
+        assert !model.has_existing_vault()
+        assert model.screen is .Locked
+    }
+}
