@@ -305,7 +305,7 @@ pub fn secondary_button_style(p: Palette) -> ui.Style {
         text_align: .Some(.Center),
         text_trim: .Cap,
         corners: .Capsule,
-        pad: ui.Insets.xy(16.0, 10.0),
+        pad: ui.Insets.xy(12.0, 10.0),
     }
 }
 
@@ -317,11 +317,11 @@ pub fn danger_solid_button_style(p: Palette, enabled: bool, overlay: bool) -> ui
             hover_bg: .Some(ui.Color.over_srgb(p.danger, p.danger_fg, 0.08)),
             pressed_bg: .Some(ui.Color.over_srgb(p.danger, p.danger_fg, 0.16)),
             color: .Some(p.danger_fg),
-            font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+            font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
             text_align: .Some(.Center),
             text_trim: .Cap,
             corners: .Capsule,
-            pad: ui.Insets.xy(16.0, 12.0),
+            pad: ui.Insets.xy(12.0, 12.0),
             overlay,
         }
     } else {
@@ -331,11 +331,11 @@ pub fn danger_solid_button_style(p: Palette, enabled: bool, overlay: bool) -> ui
             border_w: 1.0,
             border: .Some(p.danger.with_alpha(0.24)),
             color: .Some(p.danger.with_alpha(0.60)),
-            font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD),
+            font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD),
             text_align: .Some(.Center),
             text_trim: .Cap,
             corners: .Capsule,
-            pad: ui.Insets.xy(16.0, 12.0),
+            pad: ui.Insets.xy(12.0, 12.0),
             overlay,
         }
     }

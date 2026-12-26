@@ -428,3 +428,23 @@ pub fn compact_label(label: str, max_bytes: u64) -> str {
     let head = label[0u64..cut]
     "${head}.."
 }
+
+/// Inserts display newlines every `cols` bytes (UTF-8 boundary safe) so long spaceless
+/// OpenSSH fingerprints and base64 key lines display cleanly in mobile monospace wells.
+pub fn wrap_mono(raw: str, cols: u64) -> str {
+    if cols == 0u64 || raw.len() <= cols {
+        return raw.clone()
+    }
+    let out = ""
+    let pos = 0u64
+    let n = raw.len()
+    while pos < n {
+        if pos > 0u64 { out.push("\n") }
+        let want = if pos + cols < n { pos + cols } else { n }
+        let next = raw.floor_char_boundary(want)
+        let end = if next > pos { next } else { n }
+        out.push(raw[pos..end])
+        pos = end
+    }
+    out
+}

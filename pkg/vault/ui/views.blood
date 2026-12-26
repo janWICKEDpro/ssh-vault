@@ -261,9 +261,8 @@ priv fn draw_locked_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
         corners: if s.platform is .IosLiquidGlass { ui.CornerShape.Squircle } else { ui.CornerShape.Rounded },
     })
     let title_st = v.style(ui.Style {
-        font: ui.Font.sized(26.0, ui.FACE_BOLD),
+        font: ui.Font.sized(24.0, ui.FACE_BOLD),
         color: .Some(p.text),
-        text_trim: .Cap,
     })
     let card_st = v.style(sheet_card_style(p, s.platform, mode))
     // `pad: all(12.0)` keeps inner field radius (`14pt` iOS / `16dp` M3) strictly concentric (`26-12` / `28-12`).
@@ -766,7 +765,8 @@ priv fn draw_generate_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-/// 2x3 equal-width role selector grid shared by Generate (`target_key_id == ""`) and Detail.
+/// 2-column x 3-row equal-width role selector grid shared by Generate (`target_key_id == ""`)
+/// and Detail so every role label breathes cleanly on 360dp mobile viewports.
 priv fn draw_role_grid(
     mut v: ui.View<Msg>,
     platform: PlatformStyle,
@@ -776,10 +776,10 @@ priv fn draw_role_grid(
     target_key_id: str,
 ) {
     let presets = vault.Role.presets()
-    for row_ix in 0..2u64 {
-        let start = row_ix * 3u64
-        v.row("rgrid_${row_ix}", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-            for col_ix in 0..3u64 {
+    for row_ix in 0..3u64 {
+        let start = row_ix * 2u64
+        v.row("rgrid_${row_ix}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            for col_ix in 0..2u64 {
                 let idx = start + col_ix
                 if idx < presets.len() {
                     let r = presets[idx]
@@ -789,11 +789,11 @@ priv fn draw_role_grid(
                     let pill_st = v.style(ui.Style {
                         border: .Some(if active { rc } else { p.border }),
                         bg: .Some(if active { rc.with_alpha(0.16) } else { p.surface_pill }),
-                        pad: ui.Insets.xy(6.0, 8.0),
+                        pad: ui.Insets.xy(10.0, 8.0),
                         ..base
                     })
                     let txt_st = v.style(ui.Style {
-                        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+                        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
                         color: .Some(if active { rc } else { p.text_secondary }),
                         text_trim: .Cap,
                     })
@@ -804,7 +804,7 @@ priv fn draw_role_grid(
                     }
                     v.row(
                         "role_${r.slug()}",
-                        ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, justify: .Center, gap: 5.0, style: pill_st },
+                        ui.Box { w: .Fill, h: .Fixed(42.0), align: .Center, justify: .Center, gap: 6.0, style: pill_st },
                     ) { mut v =>
                         v.on_click(move msg)
                         draw_dot(mut v, "d", 6.0, rc, false)
@@ -848,9 +848,8 @@ priv fn draw_detail_screen(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg
     let scroll_st = v.style(ui.Style { pad: scroll_pad, overscroll: scroll_overscroll(s.platform) })
     let top_layer_st = v.style(ui.Style { overlay: true, blocks_input: false, pad: top_pad })
     let title_st = v.style(ui.Style {
-        font: ui.Font.sized(26.0, ui.FACE_BOLD),
+        font: ui.Font.sized(24.0, ui.FACE_BOLD),
         color: .Some(p.text),
-        text_trim: .Cap,
     })
     let comment_st = v.style(ui.Style {
         font: ui.Font.sized(13.5, ui.FACE_REGULAR),
@@ -916,9 +915,9 @@ priv fn draw_detail_screen(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg
                 draw_role_pill(mut v, "hero_role", rec.role, p, is_dark)
                 draw_secondary_chip(mut v, "hero_alg", rec.algorithm.display_name(), p, false)
             }
-            v.text("detail_title", rec.label, title_st)
+            v.text_box("detail_title", rec.label, .Fill, .Hug, title_st)
             if !rec.comment.is_empty() {
-                v.text("detail_comment", rec.comment, comment_st)
+                v.text_box("detail_comment", rec.comment, .Fill, .Hug, comment_st)
             }
         }
 
@@ -952,7 +951,7 @@ priv fn draw_detail_screen(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg
                     v.space()
                     draw_icon(mut v, "fp_cp", s.platform, .Copy, 14.0, p.muted, false)
                 }
-                v.text("fp_val", rec.fingerprint, mono_st)
+                v.text_box("fp_val", wrap_mono(rec.fingerprint, 32u64), .Fill, .Hug, mono_st)
             }
             v.rect("cred_div", ui.Box { w: .Fill, h: .Fixed(0.5), style: div_st })
             v.col("pub_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: tap_pad_st }) { mut v =>
@@ -963,7 +962,7 @@ priv fn draw_detail_screen(s: Model, p: Palette, key_id: str, mut v: ui.View<Msg
                     draw_icon(mut v, "pub_cp", s.platform, .Copy, 14.0, p.muted, false)
                 }
                 v.col("pub_well", ui.Box { w: .Fill, h: .Hug, style: code_well_st }) { mut v =>
-                    v.text("pub_val", rec.public_key_line, mono_st)
+                    v.text_box("pub_val", wrap_mono(rec.public_key_line, 28u64), .Fill, .Hug, mono_st)
                 }
             }
         }
@@ -1173,12 +1172,16 @@ priv fn draw_appearance_screen(s: Model, p: Palette, mut v: ui.View<Msg>) {
                     color: .Some(p.danger),
                     text_trim: .Cap,
                 })
+                let reset_sub_st = v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_REGULAR),
+                    color: .Some(p.muted),
+                })
                 v.row("reset_vault_btn", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0, style: reset_row_st }) { mut v =>
                     v.on_click(.OpenResetVault)
                     draw_icon(mut v, "rv_ic", s.platform, .Warning, 17.0, p.danger, false)
                     v.col("rv_meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                         v.text("rv_txt", "Reset Vault", reset_lbl_st)
-                        v.text("rv_sub", "Clears passphrase and deletes all keys", tag_st)
+                        v.text_box("rv_sub", "Clears passphrase and deletes all keys", .Fill, .Hug, reset_sub_st)
                     }
                     draw_icon(mut v, "rv_ch", s.platform, .ChevronRight, 13.0, p.danger, false)
                 }
@@ -1269,8 +1272,8 @@ priv fn draw_delete_key_modal(s: Model, p: Palette, key_id: str, mut v: ui.View<
                 v.row("del_emb", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0), align: .Center, justify: .Center, style: emblem_st }) { mut v =>
                     draw_icon(mut v, "del_m_ic", s.platform, .Trash, 20.0, p.danger, true)
                 }
-                v.text("del_m_title", "Delete ${compact_label(rec.label, 22u64)}?", title_st)
-                v.text("del_m_body", "Permanently removes this private key from the device.", body_st)
+                v.text_box("del_m_title", "Delete ${compact_label(rec.label, 22u64)}?", .Fill, .Hug, title_st)
+                v.text_box("del_m_body", "Permanently removes this private key from the device.", .Fill, .Hug, body_st)
                 v.row("del_m_fp", ui.Box { w: .Hug, h: .Hug, style: pill_st }) { mut v =>
                     v.text("del_m_fp_t", compact_fingerprint(rec.fingerprint), mono_st)
                 }
@@ -1363,8 +1366,8 @@ priv fn draw_reset_vault_modal(s: Model, p: Palette, mut v: ui.View<Msg>) {
                 v.row("reset_emb", ui.Box { w: .Fixed(46.0), h: .Fixed(46.0), align: .Center, justify: .Center, style: emblem_st }) { mut v =>
                     draw_icon(mut v, "reset_m_ic", s.platform, .Warning, 21.0, p.danger, true)
                 }
-                v.text("reset_m_title", "Reset Vault?", title_st)
-                v.text("reset_m_body", warning_copy, warn_st)
+                v.text_box("reset_m_title", "Reset Vault?", .Fill, .Hug, title_st)
+                v.text_box("reset_m_body", warning_copy, .Fill, .Hug, warn_st)
                 v.col("reset_guard", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0, style: wrap_ov_st }) { mut v =>
                     v.text("reset_m_hint", "Type RESET to confirm", prompt_st)
                     v.field(
