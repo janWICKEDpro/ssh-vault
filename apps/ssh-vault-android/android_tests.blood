@@ -677,8 +677,9 @@ test "Android modal accessibility exposes full Reset and Delete dialogs and Plai
         s2.surface.inner.window.invalidate()
         std.hot.box_put<Session>(h, move s2)
 
-        // Delete Key modal must expose title, Cancel, and Delete Key in project_reader.
+        // Delete Key modal fades in across frames (`fade_enter: true`); tick twice to advance alpha.
         let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 50_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 250_000_000u64, empty)
         let del_need = write_android_reader(h, mut zero_buf)
         assert del_need > 12u64
         let del_buf: Vec<u8> = Vec.filled(del_need, 0u8)
@@ -698,7 +699,8 @@ test "Android modal accessibility exposes full Reset and Delete dialogs and Plai
         s3.surface.inner.window.invalidate()
         std.hot.box_put<Session>(h, move s3)
 
-        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 60_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 300_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 500_000_000u64, empty)
         let rst_need = write_android_reader(h, mut zero_buf)
         assert rst_need > 12u64
         let rst_buf: Vec<u8> = Vec.filled(rst_need, 0u8)
