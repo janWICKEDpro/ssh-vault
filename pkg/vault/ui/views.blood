@@ -1246,7 +1246,7 @@ priv fn draw_delete_key_modal(s: Model, p: Palette, key_id: str, mut v: ui.View<
         blocks_input: false,
     })
     let cancel_base = secondary_button_style(p)
-    let cancel_st = v.style(ui.Style { overlay: true, ..cancel_base })
+    let cancel_st = v.style(ui.Style { overlay: true, blocks_input: false, ..cancel_base })
     let erase_st = v.style(danger_solid_button_style(p, true, true))
     let wrap_ov_st = v.style(ui.Style { overlay: true, blocks_input: false })
     let modal_pad = ui.Insets {
@@ -1333,7 +1333,7 @@ priv fn draw_reset_vault_modal(s: Model, p: Palette, mut v: ui.View<Msg>) {
         ..field_base
     })
     let cancel_base = secondary_button_style(p)
-    let cancel_st = v.style(ui.Style { overlay: true, ..cancel_base })
+    let cancel_st = v.style(ui.Style { overlay: true, blocks_input: false, ..cancel_base })
     let erase_st = v.style(danger_solid_button_style(p, ready, true))
     let wrap_ov_st = v.style(ui.Style { overlay: true, blocks_input: false })
     let modal_pad = ui.Insets {

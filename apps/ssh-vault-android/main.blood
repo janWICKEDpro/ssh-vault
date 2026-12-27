@@ -99,14 +99,14 @@ priv fn focused_field_meta(
     let gen = root.child("gen_scroll")
     let label_id = gen.child("name_card").child("name_inner").child("draft_label")
     if id == label_id {
-        return (m.draft_label.clone(), "Key name", .Text, .Done)
+        return (m.draft_label.clone(), "Key name", .Plain, .Done)
     }
     let opt = gen.child("opt_sec").child("opt_card").child("opt_inner")
     if id == opt.child("draft_custom_role") {
-        return (m.draft_custom_role.clone(), "Custom role", .Text, .Next)
+        return (m.draft_custom_role.clone(), "Custom role", .Plain, .Next)
     }
     if id == opt.child("draft_comment") {
-        return (m.draft_comment.clone(), "Comment", .Text, .Done)
+        return (m.draft_comment.clone(), "Comment", .Plain, .Done)
     }
     let reset_id = root
         .child("reset_scrim_stack")
@@ -165,6 +165,48 @@ priv fn apply_edges(mut s: Session, text: [u8]) {
     }
 }
 
+/// Directly updates the model field corresponding to `id` with a full single-line UTF-8
+/// snapshot without depending on last-displayed `TextField` revisions (used by native `BloodEditor`
+/// `EV_EDIT` packets and as a fallback when rapid same-frame edits outpace `EV_TICK`).
+priv fn apply_direct_field_edit(mut s: Session, id: ui.Id, utf8: str) -> bool {
+    let clean = ui.field_single_line(utf8)
+    let root = ui.key("root_stack")
+    let pass_id = root.child("locked_scroll").child("lock_card").child("lock_body").child("pass_field")
+    let gen = root.child("gen_scroll")
+    let label_id = gen.child("name_card").child("name_inner").child("draft_label")
+    let opt = gen.child("opt_sec").child("opt_card").child("opt_inner")
+    let custom_id = opt.child("draft_custom_role")
+    let comment_id = opt.child("draft_comment")
+    let reset_id = root
+        .child("reset_scrim_stack")
+        .child("reset_scrim")
+        .child("reset_modal")
+        .child("reset_guard")
+        .child("reset_confirm_field")
+
+    let msg: Option<vault.ui.Msg> = if id == pass_id {
+        .Some(.PassphraseChanged(move clean))
+    } else if id == label_id {
+        .Some(.DraftLabelChanged(move clean))
+    } else if id == custom_id {
+        .Some(.DraftCustomRoleChanged(move clean))
+    } else if id == comment_id {
+        .Some(.DraftCommentChanged(move clean))
+    } else if id == reset_id {
+        .Some(.ResetConfirmChanged(move clean))
+    } else {
+        .None
+    }
+    let .Some(m) = move msg else { return false }
+    if s.surface.inner.window.eph.clear_preedit() {
+        s.surface.inner.window.pending = s.surface.inner.window.pending.join(.Paint)
+    }
+    let cmds = ui.Cmds.new<vault.ui.Msg>()
+    let _ = vault.ui.on(mut s.app.model, move m, move cmds)
+    s.surface.inner.window.invalidate()
+    true
+}
+
 /// Replaces the focused single-line field's entire contents with a full UTF-8 snapshot
 /// (used by both `BloodEditor` `EV_EDIT` and mobile full-text `EV_COMMIT` / `EV_PREEDIT`).
 priv fn replace_focused_field(
@@ -184,7 +226,10 @@ priv fn replace_focused_field(
     let cur_len = f.value_len.to_u64()
     let clean = ui.field_single_line(utf8)
     if clean.len() == 0u64 {
-        if cur_len == 0u64 { return }
+        if cur_len == 0u64 {
+            let _ = apply_direct_field_edit(mut s, f.id, "")
+            return
+        }
         let clear_change = ui.FieldChange {
             operation: .Backspace,
             selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
@@ -192,30 +237,36 @@ priv fn replace_focused_field(
             time_ns: now_ns,
             basis: .Some(f.text_rev),
         }
-        let _ = s.surface.inner.window.edit_field_with(
+        let ok = s.surface.inner.window.edit_field_with(
             mut s.app.model,
             f.id,
             clear_change,
             vault.ui.draw,
             vault.ui.on,
         )
+        if !ok {
+            let _ = apply_direct_field_edit(mut s, f.id, "")
+        }
         return
     }
 
     let replace_change = ui.FieldChange {
         operation: .Commit,
         selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
-        text: move clean,
+        text: clean.clone(),
         time_ns: now_ns,
         basis: .Some(f.text_rev),
     }
-    let _ = s.surface.inner.window.edit_field_with(
+    let ok = s.surface.inner.window.edit_field_with(
         mut s.app.model,
         f.id,
         replace_change,
         vault.ui.draw,
         vault.ui.on,
     )
+    if !ok {
+        let _ = apply_direct_field_edit(mut s, f.id, clean)
+    }
 }
 
 priv fn dispatch_android_editor(
@@ -237,7 +288,9 @@ priv fn dispatch_android_editor(
             std.Malformed { .. } => return true
         }
         let clean = ui.field_single_line(utf8)
-        replace_focused_field(mut s, clean, now_ns)
+        if !apply_direct_field_edit(mut s, s.editor_field, clean) {
+            replace_focused_field(mut s, clean, now_ns)
+        }
         let anchor = utf8_boundary(clean, a.to_u64())
         let caret = utf8_boundary(clean, b.to_u64())
         s.editor_text = move clean

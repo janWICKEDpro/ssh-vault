@@ -110,9 +110,10 @@ pub struct Model {
     pub reset_confirm_input: str = "",
     /// Passphrase field input on the lock screen (cleared on unlock/lock/reset).
     pub passphrase_input: str = "",
-    /// Active passphrase bytes kept strictly in-memory while unlocked and zeroized in-place
-    /// via `std.crypto.Wipe.wipe_in_place` on lock, reset, or session teardown.
-    priv active_passphrase: Vec<u8> = [],
+    /// Active 32-byte Argon2id-derived master key kept strictly in-memory while unlocked and
+    /// zeroized in-place via `std.crypto.Wipe.wipe_in_place` on lock, reset, or session teardown.
+    /// Raw user passphrases are wiped immediately after unlock/create instead of retained in RAM.
+    priv active_master: Vec<u8> = [],
     /// Draft fields for the Generate Key sheet.
     pub draft_label: str = "",
     pub draft_comment: str = "",
@@ -194,15 +195,36 @@ pub fn Model.load_envelope_bytes(mut m: Model, raw: [u8]) -> bool {
     true
 }
 
-/// Volatile-wipes in-memory passphrase bytes and drops decrypted state (called on lock, reset,
-/// and native session teardown).
+/// Volatile-wipes in-memory derived master key bytes and drops decrypted state (called on lock,
+/// reset, and native session teardown).
 pub fn Model.wipe_secrets(mut m: Model) {
-    std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
-    m.active_passphrase.clear()
+    std.crypto.Wipe.wipe_in_place(mut m.active_master)
+    m.active_master.clear()
     m.passphrase_input = ""
     m.doc = .None
     m.header = .None
     m.pending_ops.clear()
+}
+
+priv fn store_active_master(mut m: Model, master: std.crypto.Secret<[u8; 32]>) {
+    std.crypto.Wipe.wipe_in_place(mut m.active_master)
+    m.active_master.clear()
+    let raw = std.crypto.Secret.expose_bytes(master)
+    for i in 0..32u64 {
+        m.active_master.push(raw[i])
+    }
+}
+
+priv fn active_master_secret(m: Model) -> std.crypto.Secret<[u8; 32]> fails { vault.Error } {
+    if m.active_master.len() != 32u64 {
+        fail vault.Error.new(.VaultLocked, "vault is locked")
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    errdefer std.mem.volatile_zero(mut buf)
+    for i in 0..32u64 {
+        buf[i] = m.active_master[i]
+    }
+    std.crypto.Secret.from_mut<[u8; 32]>(mut buf)
 }
 
 /// Whether the vault already has an encrypted envelope stored on this device.
@@ -308,7 +330,7 @@ priv fn persist_unlocked(mut m: Model) needs { vault.Crypto } fails { vault.Erro
     let .Some(header) = m.header else {
         fail vault.Error.new(.VaultLocked, "vault header missing")
     }
-    let master = vault.Crypto.derive_key(m.active_passphrase.view_of(), header.salt, header.kdf)?
+    let master = active_master_secret(m)?
     defer std.crypto.Secret.wipe(move master)
 
     let fresh_nonce = vault.random_nonce()?
@@ -565,39 +587,76 @@ priv fn run_vault_op(
                         return
                     }
                 }
-                let opened = try {
-                    vault.open_document(env_bytes.view_of(), pass_bytes.view_of())?
-                } catch {
+                let header = vault.parse_envelope_header(env_bytes.view_of()) catch {
                     vault.Error { detail, .. } => {
                         set_error(mut m, detail)
                         return
                     }
                 }
-                std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
-                m.active_passphrase = pass_bytes.clone()
-                m.doc = .Some(opened.0)
-                m.header = .Some(opened.1)
+                let master = vault.Crypto.derive_key(pass_bytes.view_of(), header.salt, header.kdf) catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                defer std.crypto.Secret.wipe(move master)
+
+                let doc = vault.open_document_with_key(env_bytes.view_of(), header, master) catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                store_active_master(mut m, master)
+                m.doc = .Some(doc)
+                m.header = .Some(header)
                 m.passphrase_input = ""
                 m.screen = .Keys
                 clear_banner(mut m)
             } else {
                 let now_sec = std.time.wall_ns() / 1_000_000_000i64
-                let created = try {
-                    let doc = vault.Document.empty(now_sec)?
-                    let sealed = vault.seal_document(doc, pass_bytes.view_of(), m.kdf)?
-                    let header = vault.parse_envelope_header(sealed.view_of())?
-                    (doc, header, sealed)
-                } catch {
+                let doc = vault.Document.empty(now_sec) catch {
                     vault.Error { detail, .. } => {
                         set_error(mut m, detail)
                         return
                     }
                 }
-                let b64 = std.enc.base64_str(created.2.view_of(), .Standard)
-                std.crypto.Wipe.wipe_in_place(mut m.active_passphrase)
-                m.active_passphrase = pass_bytes.clone()
-                m.doc = .Some(created.0)
-                m.header = .Some(created.1)
+                let salt = vault.random_salt() catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                let nonce = vault.random_nonce() catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                let master = vault.Crypto.derive_key(pass_bytes.view_of(), salt, m.kdf) catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                defer std.crypto.Secret.wipe(move master)
+
+                let sealed = vault.seal_document_with_key(doc, master, salt, nonce, m.kdf) catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                let header = vault.parse_envelope_header(sealed.view_of()) catch {
+                    vault.Error { detail, .. } => {
+                        set_error(mut m, detail)
+                        return
+                    }
+                }
+                let b64 = std.enc.base64_str(sealed.view_of(), .Standard)
+                store_active_master(mut m, master)
+                m.doc = .Some(doc)
+                m.header = .Some(header)
                 m.sealed_envelope_b64 = b64.clone()
                 m.passphrase_input = ""
                 m.screen = .Keys
@@ -611,11 +670,20 @@ priv fn run_vault_op(
                 set_error(mut m, "Unlock the vault first")
                 return
             }
-            let .Some(header) = m.header else {
+            if m.header is .None {
                 m.doc = .Some(doc)
                 set_error(mut m, "Vault header missing")
                 return
             }
+            let master = active_master_secret(m) catch {
+                vault.Error { detail, .. } => {
+                    m.doc = .Some(doc)
+                    set_error(mut m, detail)
+                    return
+                }
+            }
+            defer std.crypto.Secret.wipe(move master)
+
             let role = try {
                 resolve_draft_role(m)?
             } catch {
@@ -627,10 +695,9 @@ priv fn run_vault_op(
             }
             let prev_doc = doc.clone()
             let generated = try {
-                vault.generate_key(
+                vault.generate_key_with_key(
                     mut doc,
-                    m.active_passphrase.view_of(),
-                    header,
+                    master,
                     vault.GenerateOptions {
                         label: m.draft_label.clone(),
                         role,

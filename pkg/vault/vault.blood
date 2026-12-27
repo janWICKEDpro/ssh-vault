@@ -17,12 +17,11 @@ pub struct GenerateOptions {
     pub algorithm: Algorithm = .Ed25519,
 }
 
-/// Generates a new SSH key pair, seals its private seed under a key derived from `passphrase`
-/// and `header.salt`, appends the new [[KeyRecord]] to `doc`, and increments `doc.revision`.
-pub fn generate_key(
+/// Generates a new SSH key pair, seals its private seed under an already-derived linear `master`
+/// key, appends the new [[KeyRecord]] to `doc`, and increments `doc.revision`.
+pub fn generate_key_with_key(
     mut doc: Document,
-    passphrase: [u8],
-    header: EnvelopeHeader,
+    master: std.crypto.Secret<[u8; 32]>,
     options: GenerateOptions,
 ) -> KeyRecord needs { Crypto, std.sys.Random, std.sys.Clock } fails { Error } {
     let label = validate_label(options.label)?
@@ -35,9 +34,6 @@ pub fn generate_key(
 
     let id = KeyId.next()?
     let now_sec = std.time.wall_ns() / 1_000_000_000i64
-
-    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
-    defer std.crypto.Secret.wipe(move master)
 
     let (seed, pub_key) = Crypto.generate_ed25519()?
     defer std.crypto.Secret.wipe(move seed)
@@ -73,6 +69,19 @@ pub fn generate_key(
     doc.revision = doc.revision + 1u64
     doc.updated_at_sec = now_sec
     record
+}
+
+/// Generates a new SSH key pair, seals its private seed under a key derived from `passphrase`
+/// and `header.salt`, appends the new [[KeyRecord]] to `doc`, and increments `doc.revision`.
+pub fn generate_key(
+    mut doc: Document,
+    passphrase: [u8],
+    header: EnvelopeHeader,
+    options: GenerateOptions,
+) -> KeyRecord needs { Crypto, std.sys.Random, std.sys.Clock } fails { Error } {
+    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
+    defer std.crypto.Secret.wipe(move master)
+    generate_key_with_key(mut doc, master, options)?
 }
 
 /// Reassigns the [[Role]] of the key matching `id`, updating its timestamp and vault revision.

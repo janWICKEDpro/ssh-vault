@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -135,13 +134,22 @@ class VaultPlatformBridge(
         }
 
         root.optJSONObject("SaveVaultEnvelope")?.let { payload ->
-            val b64 = payload.optString("envelope_b64", "")
+            val b64 = payload.optString("envelope_b64", "").trim()
             if (b64.isNotEmpty()) {
                 try {
-                    val raw = Base64.decode(b64, Base64.DEFAULT)
-                    saveEnvelopeAtomically(raw)
+                    val raw = java.util.Base64.getDecoder().decode(b64)
+                    if (raw.size >= 4 &&
+                        raw[0] == 'S'.code.toByte() &&
+                        raw[1] == 'S'.code.toByte() &&
+                        raw[2] == 'H'.code.toByte() &&
+                        raw[3] == 'V'.code.toByte()
+                    ) {
+                        saveEnvelopeAtomically(raw)
+                    } else {
+                        Log.w(TAG, "Ignoring SaveVaultEnvelope without valid SSHV header")
+                    }
                 } catch (err: Exception) {
-                    Log.e(TAG, "Failed saving encrypted vault envelope", err)
+                    Log.e(TAG, "Ignoring malformed SaveVaultEnvelope payload", err)
                 }
             }
             return

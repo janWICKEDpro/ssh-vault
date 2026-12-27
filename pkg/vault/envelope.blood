@@ -113,15 +113,15 @@ pub fn seal_document_with_key(
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Decrypts and authenticates a binary vault envelope, returning both the decoded [[Document]]
-/// and its validated [[EnvelopeHeader]].
-pub fn open_document(
+/// Decrypts and authenticates a binary vault envelope using an already-derived linear `master` key.
+pub fn open_document_with_key(
     envelope: [u8],
-    passphrase: [u8],
-) -> (Document, EnvelopeHeader) needs { Crypto } fails { Error } {
-    let header = parse_envelope_header(envelope)?
-    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
-    defer std.crypto.Secret.wipe(move master)
+    header: EnvelopeHeader,
+    master: std.crypto.Secret<[u8; 32]>,
+) -> Document needs { Crypto } fails { Error } {
+    if envelope.len() < ENVELOPE_HEADER_LEN + 16u64 {
+        fail Error.new(.InvalidFormat, "vault file is truncated")
+    }
     let aad = envelope[0..ENVELOPE_HEADER_LEN]
     let ciphertext = envelope[ENVELOPE_HEADER_LEN..envelope.len()]
     let plain_secret = Crypto.aead_open(master, header.nonce, aad, ciphertext)?
@@ -133,5 +133,18 @@ pub fn open_document(
     let doc = std.json.decode<Document>(json_str) catch {
         std.json.Bad { .. } => fail Error.new(.InvalidFormat, "vault payload JSON is malformed")
     }
+    doc
+}
+
+/// Decrypts and authenticates a binary vault envelope, returning both the decoded [[Document]]
+/// and its validated [[EnvelopeHeader]].
+pub fn open_document(
+    envelope: [u8],
+    passphrase: [u8],
+) -> (Document, EnvelopeHeader) needs { Crypto } fails { Error } {
+    let header = parse_envelope_header(envelope)?
+    let master = Crypto.derive_key(passphrase, header.salt, header.kdf)?
+    defer std.crypto.Secret.wipe(move master)
+    let doc = open_document_with_key(envelope, header, master)?
     (doc, header)
 }

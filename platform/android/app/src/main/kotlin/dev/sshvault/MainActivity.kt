@@ -3,7 +3,10 @@ package dev.sshvault
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.util.Log
 import android.view.Choreographer
 import android.view.Gravity
@@ -11,29 +14,45 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.Field
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Material 3 edge-to-edge Android Activity hosting Blood's Vulkan-backed `org.bloodlang.ui.BloodView`
  * (when vendored via `scripts/build-android.sh`), syncing system Dark/Light mode and status/nav bar
- * contrast, and draining queued [VaultPlatformBridge] actions on resume and every display frame.
+ * contrast, and draining queued [VaultPlatformBridge] actions on `BloodView`'s render thread so
+ * Blood's thread-pinned session handle and Android's UI thread remain completely race- and ANR-free.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var bridge: VaultPlatformBridge
     private lateinit var rootContainer: FrameLayout
     private var bloodView: View? = null
+    private var bloodViewWorkerField: Field? = null
     private var bloodViewTokenField: Field? = null
     private var bloodViewToken: Long = 0L
+    private var pendingInitialEnvelope: ByteArray? = null
     private var envelopeDeliveredToView: Boolean = false
     private var placeholderLabel: TextView? = null
+
+    @Volatile
     private var sessionHandle: Long = 0L
+
+    @Volatile
+    private var lastSnapshotBytes: ByteArray? = null
+
+    private val workerDrainInFlight = AtomicBoolean(false)
     private var lastAppliedDark: Boolean? = null
     private var framePumpActive: Boolean = false
 
@@ -46,7 +65,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        applyEdgeToEdgeBars(isDark = true)
         super.onCreate(savedInstanceState)
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -62,6 +81,12 @@ class MainActivity : AppCompatActivity() {
                 }
             },
         )
+        pendingInitialEnvelope = bridge.loadStoredEnvelope()
+
+        val initialSnap = savedInstanceState?.getByteArray(KEY_SNAPSHOT) ?: loadPersistedSnapshot()
+        if (initialSnap != null && initialSnap.isNotEmpty()) {
+            lastSnapshotBytes = initialSnap
+        }
 
         val mountedBloodView = tryCreateBloodView()
         bloodView = mountedBloodView
@@ -75,7 +100,9 @@ class MainActivity : AppCompatActivity() {
 
         if (mountedBloodView != null) {
             mountedBloodView.id = R.id.blood_surface
-            val initialSnap = savedInstanceState?.getByteArray(KEY_SNAPSHOT) ?: loadPersistedSnapshot()
+            // MainActivity manages snapshot persistence synchronously in onPause/onSaveInstanceState;
+            // disable BloodView's 16ms View-level state restore so it never clobbers initialSnap.
+            mountedBloodView.isSaveEnabled = false
             if (initialSnap != null && initialSnap.isNotEmpty()) {
                 seedBloodViewRestoredSnapshot(mountedBloodView, initialSnap)
             }
@@ -91,20 +118,19 @@ class MainActivity : AppCompatActivity() {
             val placeholder = createPlaceholderView()
             rootContainer.addView(placeholder)
             bridge.attachHapticView(rootContainer)
-            val savedSnap = savedInstanceState?.getByteArray(KEY_SNAPSHOT) ?: loadPersistedSnapshot()
             if (VaultNative.isAvailable) {
-                openBridgeSession(savedSnap)
+                openBridgeSession(initialSnap)
             }
         }
 
         setContentView(rootContainer)
-        // Align status/nav bar contrast without clobbering a persisted user theme choice.
-        val activeDark = if (sessionHandle != 0L) {
+        // Align status/nav bar contrast immediately with the persisted snapshot or Obsidian default.
+        val initialDark = if (bloodView == null && sessionHandle != 0L) {
             VaultNative.isDark(sessionHandle)
         } else {
-            isSystemDark(resources.configuration)
+            inferInitialDark(initialSnap)
         }
-        updateSystemBarContrast(activeDark)
+        updateSystemBarContrast(initialDark)
     }
 
     override fun onResume() {
@@ -114,8 +140,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        flushPendingActionsAndSnapshot()
         stopFramePump()
+        flushPendingActionsAndSnapshot()
         super.onPause()
     }
 
@@ -131,17 +157,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         flushPendingActionsAndSnapshot()
-        if (sessionHandle != 0L) {
-            VaultNative.snapshot(sessionHandle)?.let { bytes ->
-                outState.putByteArray(KEY_SNAPSHOT, bytes)
-            }
+        lastSnapshotBytes?.let { bytes ->
+            outState.putByteArray(KEY_SNAPSHOT, bytes)
         }
         super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
-        flushPendingActionsAndSnapshot()
         stopFramePump()
+        flushPendingActionsAndSnapshot()
         if (bloodView == null && sessionHandle != 0L) {
             VaultNative.close(sessionHandle)
         }
@@ -156,45 +180,129 @@ class MainActivity : AppCompatActivity() {
     @VisibleForTesting
     internal fun isBloodViewMountedForTest(): Boolean = bloodView != null
 
-    private fun ensureBloodViewSessionAttached() {
-        val view = bloodView ?: return
-        val token = try {
+    @VisibleForTesting
+    internal fun readSessionSnapshotForTest(): ByteArray? {
+        return runOnBloodWorkerSync(timeoutMs = 2_000L) { h ->
+            VaultNative.snapshot(h)
+        }
+    }
+
+    @VisibleForTesting
+    internal fun readSessionIsDarkForTest(): Boolean? {
+        return runOnBloodWorkerSync(timeoutMs = 2_000L) { h ->
+            VaultNative.isDark(h)
+        }
+    }
+
+    private fun getBloodViewWorker(view: View): Handler? {
+        return try {
+            val field = bloodViewWorkerField ?: view.javaClass.getDeclaredField("worker").also {
+                it.isAccessible = true
+                bloodViewWorkerField = it
+            }
+            field.get(view) as? Handler
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun readBloodViewTokenOnWorker(view: View): Long {
+        return try {
             val field = bloodViewTokenField ?: view.javaClass.getDeclaredField("token").also {
                 it.isAccessible = true
                 bloodViewTokenField = it
             }
             field.getLong(view)
         } catch (_: Throwable) {
-            return
-        }
-        if (token == 0L) {
-            bloodViewToken = 0L
-            sessionHandle = 0L
-            return
-        }
-        if (token != bloodViewToken || sessionHandle == 0L) {
-            val h = VaultNative.viewHandle(token)
-            if (h != 0L) {
-                bloodViewToken = token
-                sessionHandle = h
-                if (!envelopeDeliveredToView) {
-                    envelopeDeliveredToView = true
-                    bridge.loadStoredEnvelope()?.let { raw ->
-                        postBloodEvent(VaultNative.EXT_LOAD_ENVELOPE, raw)
-                        requestSurfaceFrame()
-                    }
-                }
-                updateSystemBarContrast(VaultNative.isDark(h))
-            }
+            0L
         }
     }
 
+    /**
+     * Must be invoked exclusively on `BloodView`'s render thread (`worker`). Resolves `token`
+     * to Blood's thread-pinned `Session` handle and injects any persisted encrypted vault file.
+     */
+    private fun resolveSessionHandleOnWorker(view: View): Long {
+        val token = readBloodViewTokenOnWorker(view)
+        if (token == 0L) {
+            bloodViewToken = 0L
+            sessionHandle = 0L
+            return 0L
+        }
+        val handle = if (token == bloodViewToken && sessionHandle != 0L) {
+            sessionHandle
+        } else {
+            VaultNative.viewHandle(token).also { resolved ->
+                if (resolved != 0L) {
+                    bloodViewToken = token
+                    sessionHandle = resolved
+                }
+            }
+        }
+        if (handle != 0L && !envelopeDeliveredToView) {
+            envelopeDeliveredToView = true
+            val raw = pendingInitialEnvelope
+            pendingInitialEnvelope = null
+            if (raw != null && raw.isNotEmpty() && VaultNative.loadEnvelope(handle, raw)) {
+                runOnUiThread { requestSurfaceFrame() }
+            }
+        }
+        return handle
+    }
+
+    private fun <T> runOnBloodWorkerSync(
+        timeoutMs: Long = 500L,
+        block: (handle: Long) -> T,
+    ): T? {
+        val view = bloodView
+        if (view == null) {
+            val h = sessionHandle
+            return if (h != 0L) block(h) else null
+        }
+        val worker = getBloodViewWorker(view) ?: return null
+        if (worker.looper.isCurrentThread) {
+            val h = resolveSessionHandleOnWorker(view)
+            return if (h != 0L) block(h) else null
+        }
+        val resultRef = AtomicReference<T?>()
+        val latch = CountDownLatch(1)
+        val posted = worker.post {
+            try {
+                val h = resolveSessionHandleOnWorker(view)
+                if (h != 0L) {
+                    resultRef.set(block(h))
+                }
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (!posted) return null
+        try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return resultRef.get()
+    }
+
     private fun flushPendingActionsAndSnapshot() {
-        ensureBloodViewSessionAttached()
-        if (sessionHandle == 0L) return
-        bridge.drainActions(sessionHandle, maxBatch = Int.MAX_VALUE)
-        VaultNative.snapshot(sessionHandle)?.let { bytes ->
-            savePersistedSnapshot(bytes)
+        val flushed = runOnBloodWorkerSync(timeoutMs = 500L) { h ->
+            val actions = ArrayList<String>()
+            while (actions.size < 256) {
+                val json = VaultNative.pollAction(h) ?: break
+                actions.add(json)
+            }
+            val snap = VaultNative.snapshot(h)
+            Pair(actions, snap)
+        } ?: return
+
+        val (actions, snap) = flushed
+        for (json in actions) {
+            bridge.handleActionJson(json)
+        }
+        if (snap != null && snap.isNotEmpty()) {
+            lastSnapshotBytes = snap
+            savePersistedSnapshot(snap)
         }
     }
 
@@ -220,7 +328,9 @@ class MainActivity : AppCompatActivity() {
     private fun openBridgeSession(savedSnapshot: ByteArray?) {
         sessionHandle = VaultNative.open(savedSnapshot)
         if (sessionHandle == 0L) return
-        bridge.loadStoredEnvelope()?.let { raw ->
+        val raw = pendingInitialEnvelope
+        pendingInitialEnvelope = null
+        if (raw != null && raw.isNotEmpty()) {
             VaultNative.loadEnvelope(sessionHandle, raw)
         }
     }
@@ -238,12 +348,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun drainPlatformActionsAndTheme() {
-        ensureBloodViewSessionAttached()
-        if (sessionHandle == 0L) return
-        bridge.drainActions(sessionHandle)
-        val activeDark = VaultNative.isDark(sessionHandle)
-        if (lastAppliedDark != activeDark) {
-            updateSystemBarContrast(activeDark)
+        val view = bloodView
+        if (view == null) {
+            if (sessionHandle == 0L) return
+            bridge.drainActions(sessionHandle)
+            val activeDark = VaultNative.isDark(sessionHandle)
+            if (lastAppliedDark != activeDark) {
+                updateSystemBarContrast(activeDark)
+            }
+            return
+        }
+
+        val worker = getBloodViewWorker(view) ?: return
+        if (!workerDrainInFlight.compareAndSet(false, true)) return
+
+        val posted = worker.post {
+            try {
+                val h = resolveSessionHandleOnWorker(view)
+                if (h == 0L) return@post
+
+                val drained = ArrayList<String>()
+                while (drained.size < 64) {
+                    val json = VaultNative.pollAction(h) ?: break
+                    drained.add(json)
+                }
+                val activeDark = VaultNative.isDark(h)
+
+                if (drained.isNotEmpty() || lastAppliedDark != activeDark) {
+                    runOnUiThread {
+                        for (json in drained) {
+                            bridge.handleActionJson(json)
+                        }
+                        if (!isDestroyed && lastAppliedDark != activeDark) {
+                            updateSystemBarContrast(activeDark)
+                        }
+                    }
+                }
+            } finally {
+                workerDrainInFlight.set(false)
+            }
+        }
+        if (!posted) {
+            workerDrainInFlight.set(false)
         }
     }
 
@@ -254,12 +400,9 @@ class MainActivity : AppCompatActivity() {
                 byteArrayOf(if (systemDark) 1 else 0),
             )
             requestSurfaceFrame()
-            val activeDark = if (sessionHandle != 0L) {
-                VaultNative.isDark(sessionHandle)
-            } else {
-                systemDark
-            }
-            updateSystemBarContrast(activeDark)
+            // Queues behind EXT_SET_SYSTEM_THEME on BloodView's single worker thread so
+            // updateSystemBarContrast reads Blood's authoritative post-event theme brightness.
+            drainPlatformActionsAndTheme()
             return
         }
         val activeDark = if (sessionHandle != 0L) {
@@ -274,12 +417,33 @@ class MainActivity : AppCompatActivity() {
         updateSystemBarContrast(activeDark)
     }
 
+    private fun applyEdgeToEdgeBars(isDark: Boolean) {
+        val barStyle = if (isDark) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
+        enableEdgeToEdge(
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+
     private fun updateSystemBarContrast(isDark: Boolean) {
         lastAppliedDark = isDark
         val lightBars = !isDark
+        applyEdgeToEdgeBars(isDark)
+
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = lightBars
         controller.isAppearanceLightNavigationBars = lightBars
+
+        window.decorView.setBackgroundColor(if (isDark) COLOR_OBSIDIAN_BG else COLOR_PORCELAIN_BG)
 
         // Keep BloodView's own status-bar icon preference synchronized when mounted.
         bloodView?.let { view ->
@@ -298,6 +462,21 @@ class MainActivity : AppCompatActivity() {
             rootContainer.setBackgroundColor(if (isDark) COLOR_OBSIDIAN_BG else COLOR_PORCELAIN_BG)
             placeholderLabel?.setTextColor(if (isDark) COLOR_OBSIDIAN_TEXT else COLOR_PORCELAIN_TEXT)
         }
+    }
+
+    private fun inferInitialDark(snapshot: ByteArray?): Boolean {
+        if (snapshot != null && snapshot.isNotEmpty()) {
+            try {
+                val mode = JSONObject(String(snapshot, Charsets.UTF_8))
+                    .optJSONObject("theme_choice")
+                    ?.optString("mode")
+                if (mode == "Light") return false
+                if (mode == "Dark") return true
+            } catch (_: Exception) {
+                // Fall back to Obsidian Dark default.
+            }
+        }
+        return true
     }
 
     private fun seedBloodViewRestoredSnapshot(view: View, snapshot: ByteArray) {

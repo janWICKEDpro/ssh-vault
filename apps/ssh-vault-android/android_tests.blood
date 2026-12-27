@@ -600,3 +600,115 @@ test "Android EV_ACCESS_ACTION SET_TEXT focuses and replaces field contents clea
         assert close_session(h)
     }
 }
+
+test "Android modal accessibility exposes full Reset and Delete dialogs and Plain key name field survives rapid EV_EDIT bursts" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
+
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.android.EV_ACCESS, 1i32, 0i32, 12_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+
+        // Create vault and open Generate screen.
+        let .Some(s) = std.hot.try_box_take<Session>(h) else {
+            assert false
+            return
+        }
+        let cmds = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s.app.model, .PassphraseChanged("modal-test-pass"), move cmds)
+        let cmds2 = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s.app.model, .UnlockOrCreateVault, move cmds2)
+        let _ = vault.ui.flush_ops(mut s.app.model)
+        let cmds3 = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s.app.model, .OpenGenerate, move cmds3)
+        s.surface.inner.window.invalidate()
+        std.hot.box_put<Session>(h, move s)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 20_000_000u64, empty)
+
+        // Focus Key name (`draft_label`) and verify Plain keyboard (5, no autocorrect).
+        let label_id = ui.key("root_stack")
+            .child("gen_scroll")
+            .child("name_card")
+            .child("name_inner")
+            .child("draft_label")
+        let _ = tap_android_field(h, label_id, 25_000_000u64)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 30_000_000u64, empty)
+
+        let zero_buf: [u8; 0] = []
+        let ed_need = write_android_editor(h, mut zero_buf)
+        assert ed_need >= 96u64
+        let ed_buf: Vec<u8> = Vec.filled(ed_need, 0u8)
+        let ed_slice = ed_buf.items.slice_mut(0u64, ed_need)
+        assert write_android_editor(h, mut ed_slice) == ed_need
+        let field_bits = std.bytes.load_u64_le(ed_buf.view_of(), 0u64)
+        let rev = std.bytes.load_u64_le(ed_buf.view_of(), 8u64)
+        let keyboard = std.bytes.load_u32_le(ed_buf.view_of(), 72u64)
+        assert field_bits == label_id.bits
+        assert keyboard == 5u32
+
+        // Rapid same-frame burst (type, backspace, hyphen, suffix) with ZERO intermediate EV_TICK.
+        let steps: [str; 9] = ["p", "pr", "pro", "prod", "pro", "pro-", "pro-b", "pro-bo", "pro-box"]
+        for step in steps {
+            let pkt = build_edit_payload(field_bits, rev, step)
+            let n = step.len().to_i32()
+            let _ = send_android(h, ui.android.EV_EDIT, n, n, 35_000_000u64, pkt.view_of())
+        }
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 40_000_000u64, empty)
+
+        // Confirm draft_label survived intact with unchanged editor revision, then generate key.
+        let .Some(s2) = std.hot.try_box_take<Session>(h) else {
+            assert false
+            return
+        }
+        assert s2.app.model.draft_label == "pro-box"
+        assert s2.editor_rev == rev
+        let cmds4 = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s2.app.model, .SubmitGenerate, move cmds4)
+        let _ = vault.ui.flush_ops(mut s2.app.model)
+        let key_id = match s2.app.model.doc {
+            .Some(doc) => doc.keys[0u64].id.value.clone(),
+            .None => "",
+        }
+        assert !key_id.is_empty()
+        let cmds5 = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s2.app.model, .PromptDelete(key_id), move cmds5)
+        s2.surface.inner.window.invalidate()
+        std.hot.box_put<Session>(h, move s2)
+
+        // Delete Key modal must expose title, Cancel, and Delete Key in project_reader.
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 50_000_000u64, empty)
+        let del_need = write_android_reader(h, mut zero_buf)
+        assert del_need > 12u64
+        let del_buf: Vec<u8> = Vec.filled(del_need, 0u8)
+        let del_slice = del_buf.items.slice_mut(0u64, del_need)
+        assert write_android_reader(h, mut del_slice) == del_need
+        assert bytes_contain_utf8(del_buf.view_of(), "Delete pro-box?")
+        assert bytes_contain_utf8(del_buf.view_of(), "Cancel")
+        assert bytes_contain_utf8(del_buf.view_of(), "Delete Key")
+
+        // Open Reset Vault? modal and verify project_reader exposes title, RESET field, Cancel, Erase Vault.
+        let .Some(s3) = std.hot.try_box_take<Session>(h) else {
+            assert false
+            return
+        }
+        let cmds6 = ui.Cmds.new<vault.ui.Msg>()
+        let _ = vault.ui.on(mut s3.app.model, .OpenResetVault, move cmds6)
+        s3.surface.inner.window.invalidate()
+        std.hot.box_put<Session>(h, move s3)
+
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 60_000_000u64, empty)
+        let rst_need = write_android_reader(h, mut zero_buf)
+        assert rst_need > 12u64
+        let rst_buf: Vec<u8> = Vec.filled(rst_need, 0u8)
+        let rst_slice = rst_buf.items.slice_mut(0u64, rst_need)
+        assert write_android_reader(h, mut rst_slice) == rst_need
+        assert bytes_contain_utf8(rst_buf.view_of(), "Reset Vault?")
+        assert bytes_contain_utf8(rst_buf.view_of(), "RESET")
+        assert bytes_contain_utf8(rst_buf.view_of(), "Cancel")
+        assert bytes_contain_utf8(rst_buf.view_of(), "Erase Vault")
+
+        assert close_session(h)
+    }
+}

@@ -26,6 +26,45 @@ priv fn close_session(handle: u64) -> bool {
     std.hot.try_box_drop<Session>(handle)
 }
 
+priv fn apply_direct_field_edit(mut s: Session, id: ui.Id, utf8: str) -> bool {
+    let clean = ui.field_single_line(utf8)
+    let root = ui.key("root_stack")
+    let pass_id = root.child("locked_scroll").child("lock_card").child("lock_body").child("pass_field")
+    let gen = root.child("gen_scroll")
+    let label_id = gen.child("name_card").child("name_inner").child("draft_label")
+    let opt = gen.child("opt_sec").child("opt_card").child("opt_inner")
+    let custom_id = opt.child("draft_custom_role")
+    let comment_id = opt.child("draft_comment")
+    let reset_id = root
+        .child("reset_scrim_stack")
+        .child("reset_scrim")
+        .child("reset_modal")
+        .child("reset_guard")
+        .child("reset_confirm_field")
+
+    let msg: Option<vault.ui.Msg> = if id == pass_id {
+        .Some(.PassphraseChanged(move clean))
+    } else if id == label_id {
+        .Some(.DraftLabelChanged(move clean))
+    } else if id == custom_id {
+        .Some(.DraftCustomRoleChanged(move clean))
+    } else if id == comment_id {
+        .Some(.DraftCommentChanged(move clean))
+    } else if id == reset_id {
+        .Some(.ResetConfirmChanged(move clean))
+    } else {
+        .None
+    }
+    let .Some(m) = move msg else { return false }
+    if s.surface.window.eph.clear_preedit() {
+        s.surface.window.pending = s.surface.window.pending.join(.Paint)
+    }
+    let cmds = ui.Cmds.new<vault.ui.Msg>()
+    let _ = vault.ui.on(mut s.model, move m, move cmds)
+    s.surface.window.invalidate()
+    true
+}
+
 /// Replaces the focused single-line field's entire contents with the full-string snapshot
 /// delivered by UIKit's hidden `UITextField` (`UI_EV_COMMIT` / `UI_EV_PREEDIT`).
 ///
@@ -50,7 +89,10 @@ priv fn replace_focused_field(
     let cur_len = f.value_len.to_u64()
     let clean = ui.field_single_line(utf8)
     if clean.len() == 0u64 {
-        if cur_len == 0u64 { return }
+        if cur_len == 0u64 {
+            let _ = apply_direct_field_edit(mut s, f.id, "")
+            return
+        }
         // `FieldOperation.Commit` ignores empty text; delete the entire `[0..cur_len]`
         // span with `.Backspace` so backspacing the final character clears the field.
         let clear_change = ui.FieldChange {
@@ -60,30 +102,36 @@ priv fn replace_focused_field(
             time_ns: now_ns,
             basis: .Some(f.text_rev),
         }
-        let _ = s.surface.window.edit_field_with(
+        let ok = s.surface.window.edit_field_with(
             mut s.model,
             f.id,
             clear_change,
             vault.ui.draw,
             vault.ui.on,
         )
+        if !ok {
+            let _ = apply_direct_field_edit(mut s, f.id, "")
+        }
         return
     }
 
     let replace_change = ui.FieldChange {
         operation: .Commit,
         selection: ui.FieldSelection { anchor: 0u64, caret: cur_len },
-        text: move clean,
+        text: clean.clone(),
         time_ns: now_ns,
         basis: .Some(f.text_rev),
     }
-    let _ = s.surface.window.edit_field_with(
+    let ok = s.surface.window.edit_field_with(
         mut s.model,
         f.id,
         replace_change,
         vault.ui.draw,
         vault.ui.on,
     )
+    if !ok {
+        let _ = apply_direct_field_edit(mut s, f.id, clean)
+    }
 }
 
 priv fn dispatch_text_if_ime(
