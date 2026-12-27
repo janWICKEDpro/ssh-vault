@@ -472,6 +472,31 @@ class VaultInputAndLifecycleTest {
                 ch in 'a'..'z' -> {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_A + (ch - 'a'))
                 }
+                ch in 'A'..'Z' -> {
+                    val code = KeyEvent.KEYCODE_A + (ch - 'A')
+                    val downTime = SystemClock.uptimeMillis()
+                    instrumentation.sendKeySync(
+                        KeyEvent(
+                            downTime,
+                            downTime,
+                            KeyEvent.ACTION_DOWN,
+                            code,
+                            0,
+                            KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON,
+                        ),
+                    )
+                    val upTime = SystemClock.uptimeMillis()
+                    instrumentation.sendKeySync(
+                        KeyEvent(
+                            downTime,
+                            upTime,
+                            KeyEvent.ACTION_UP,
+                            code,
+                            0,
+                            KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON,
+                        ),
+                    )
+                }
                 ch in '0'..'9' -> {
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_0 + (ch - '0'))
                 }
@@ -502,9 +527,12 @@ class VaultInputAndLifecycleTest {
             }
             instrumentation.waitForIdleSync()
             var snap = snapshotBloodEditor(scenario)
-            waitUntil(
+            waitUntilLazy(
                 timeoutMs = 2_500L,
-                failureMessage = "Expected BloodEditor text '$target' while typing '$text', got '${snap.text}'",
+                failureMessage = {
+                    val cur = snapshotBloodEditor(scenario)
+                    "Expected BloodEditor text '$target' while typing '$text', last=$cur, modalOpen=${device.findObject(By.desc("Reset Vault?")) != null}"
+                },
             ) {
                 snap = snapshotBloodEditor(scenario)
                 snap.text == target
@@ -547,8 +575,9 @@ class VaultInputAndLifecycleTest {
                 SystemClock.sleep(50L)
             }
         }
-        // Let BloodView process the final EV_EDGES frame and publish settled accessibility bounds.
-        SystemClock.sleep(200L)
+        // Let BloodView finish the post-IME EV_EDGES frame and publish settled accessibility bounds.
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        SystemClock.sleep(500L)
     }
 
     private fun createFreshVault(
@@ -666,13 +695,22 @@ class VaultInputAndLifecycleTest {
         failureMessage: String,
         condition: () -> Boolean,
     ) {
+        waitUntilLazy(timeoutMs, pollIntervalMs, { failureMessage }, condition)
+    }
+
+    private fun waitUntilLazy(
+        timeoutMs: Long,
+        pollIntervalMs: Long = 50L,
+        failureMessage: () -> String,
+        condition: () -> Boolean,
+    ) {
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         while (SystemClock.uptimeMillis() < deadline) {
             if (condition()) return
             SystemClock.sleep(pollIntervalMs)
         }
         if (condition()) return
-        throw AssertionError(failureMessage)
+        throw AssertionError(failureMessage())
     }
 
     private fun ByteArray.containsSubarray(needle: ByteArray): Boolean {

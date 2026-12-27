@@ -711,6 +711,39 @@ test "Android modal accessibility exposes full Reset and Delete dialogs and Plai
         assert bytes_contain_utf8(rst_buf.view_of(), "Cancel")
         assert bytes_contain_utf8(rst_buf.view_of(), "Erase Vault")
 
+        // Focusing and then blurring the Reset confirmation field must request a frame immediately
+        // so BloodView syncs BloodEditor(null) without leaving a stale overlay open.
+        let reset_field_id = ui.key("root_stack")
+            .child("reset_scrim_stack")
+            .child("reset_scrim")
+            .child("reset_modal")
+            .child("reset_guard")
+            .child("reset_confirm_field")
+        let focus_flags = tap_android_field(h, reset_field_id, 510_000_000u64)
+        assert (focus_flags & ui.android.REQ_WANTS_KEYBOARD) != 0u32
+        assert (focus_flags & ui.android.REQ_WANTS_FRAME) != 0u32
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 520_000_000u64, empty)
+        // Tap non-clickable modal title text above the field to trigger should_blur_on_tap_up.
+        let title_id = ui.key("root_stack")
+            .child("reset_scrim_stack")
+            .child("reset_scrim")
+            .child("reset_modal")
+            .child("reset_m_title")
+        let title_rect = ui.Rect.zero()
+        let .Some(s4) = std.hot.try_box_take<Session>(h) else {
+            assert false
+            return
+        }
+        title_rect = s4.surface.inner.window.rect_of(title_id) ?? ui.Rect.zero()
+        std.hot.box_put<Session>(h, move s4)
+        assert title_rect.w > 0.0 && title_rect.h > 0.0
+        let tx = dp16(title_rect.x + title_rect.w * 0.5)
+        let ty = dp16(title_rect.y + title_rect.h * 0.5)
+        let _ = send_android(h, ui.engine.EV_DOWN, tx, ty, 530_000_000u64, empty)
+        let blur_flags = send_android(h, ui.engine.EV_UP, tx, ty, 535_000_000u64, empty)
+        assert (blur_flags & ui.android.REQ_WANTS_KEYBOARD) == 0u32
+        assert (blur_flags & ui.android.REQ_WANTS_FRAME) != 0u32
+
         assert close_session(h)
     }
 }

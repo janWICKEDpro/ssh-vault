@@ -123,18 +123,27 @@ priv fn focused_field_meta(
 priv fn sync_editor_tracking(mut s: Session) {
     let focus = s.surface.inner.window.eph.focus
     if focus.is_none() {
+        if !s.editor_field.is_none() {
+            s.surface.inner.window.invalidate()
+        }
         s.editor_field = ui.Id.none()
         s.editor_text = ""
         s.editor_sel = ui.FieldSelection {}
         return
     }
     let .Some(f) = ui.engine.current_field(s.surface.inner.window, focus) else {
+        if !s.editor_field.is_none() {
+            s.surface.inner.window.invalidate()
+        }
         s.editor_field = ui.Id.none()
         s.editor_text = ""
         s.editor_sel = ui.FieldSelection {}
         return
     }
     if !(f.kind is .SingleLine) || f.read_only {
+        if !s.editor_field.is_none() {
+            s.surface.inner.window.invalidate()
+        }
         s.editor_field = ui.Id.none()
         s.editor_text = ""
         s.editor_sel = ui.FieldSelection {}
@@ -142,6 +151,9 @@ priv fn sync_editor_tracking(mut s: Session) {
     }
     let (cur_val, _, _, _) = focused_field_meta(s.app.model, s.surface.inner.window, focus)
     if s.editor_field != focus || s.editor_text != cur_val {
+        if s.editor_field != focus {
+            s.surface.inner.window.invalidate()
+        }
         let end = cur_val.len()
         s.editor_field = focus
         s.editor_text = cur_val
