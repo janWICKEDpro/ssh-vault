@@ -1,0 +1,23 @@
+/// Android `BloodView` JNI entry points staged into `ssh-vault-android` during
+/// `--target android-arm64 --emit cdylib` builds by `scripts/build-android.sh`.
+namespace ssh_vault_android
+
+extern service AndroidViewHost {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+    fn view_handle(token: i64) -> u64 = "vault_c_view_handle"
+}
+
+/// Registers `org.bloodlang.ui.BloodView` native methods and forwards `JavaVM *` to Blood's
+/// Vulkan + JNI text renderer when `System.loadLibrary("ssh_vault_android")` runs.
+@export("JNI_OnLoad")
+pub fn jni_on_load(vm: u64, reserved: u64) -> i32 needs { AndroidViewHost } {
+    let _ = reserved
+    AndroidViewHost.register(vm)
+}
+
+/// Maps a `BloodView` worker token to its active Blood session handle so Kotlin's
+/// `MainActivity` can drain `VaultPlatformBridge` actions and sync status-bar contrast.
+@export("blood_android_view_handle")
+pub fn blood_android_view_handle(token: i64) -> u64 needs { AndroidViewHost } {
+    AndroidViewHost.view_handle(token)
+}

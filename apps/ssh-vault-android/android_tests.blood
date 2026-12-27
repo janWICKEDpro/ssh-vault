@@ -197,6 +197,47 @@ priv fn read_android_pass_and_unlock(handle: u64) -> (str, bool) {
     out
 }
 
+priv fn read_android_session_state(handle: u64) -> (bool, bool, bool) {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return (false, false, false) }
+    let out = (
+        s.app.model.theme_choice.mode is .Dark,
+        s.surface.inner.shell.core.theme is .Dark,
+        s.app.model.has_existing_vault(),
+    )
+    std.hot.box_put<Session>(handle, move s)
+    out
+}
+
+priv fn send_android_access_action(
+    handle: u64,
+    action: u32,
+    id: ui.Id,
+    t_ns: u64,
+    text: [u8],
+) -> u32 needs { vault.Crypto, std.sys.Random, std.sys.Clock, ui.WindowHost } {
+    let lo = (id.bits & 0xffffffffu64).to_u32().to_i32()
+    let hi = (id.bits >> 32u64).to_u32().to_i32()
+    dispatch_android_event(handle, ui.android.EV_ACCESS_ACTION, action, lo, hi, t_ns, false, text)
+}
+
+priv fn bytes_contain_utf8(haystack: [u8], needle: str) -> bool {
+    let nlen = needle.len()
+    if nlen == 0u64 { return true }
+    if haystack.len() < nlen { return false }
+    let limit = haystack.len() - nlen
+    for i in 0u64..=limit {
+        let matched = true
+        for j in 0u64..nlen {
+            if haystack[i + j] != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched { return true }
+    }
+    false
+}
+
 test "Android full-string EV_COMMIT, EV_PREEDIT, and direct EV_TEXT/Backspace edit cleanly without duplication" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
         let empty: [u8; 0] = []
@@ -318,6 +359,243 @@ test "Android BloodEditor bridge exports Password editor, applies EV_EDIT withou
         assert unlocked.0 == ""
         assert (post_flags & ui.android.REQ_WANTS_KEYBOARD) == 0u32
         assert write_android_editor(h, mut zero_buf) == 0u64
+
+        assert close_session(h)
+    }
+}
+
+test "Android EV_EXTERNAL loads vault envelope, syncs system theme, and ignores EV_TEXT_SCALE/EV_IME safely" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
+
+        // Initial state: Dark mode, no stored envelope yet.
+        let init = read_android_session_state(h)
+        assert init.0 && init.1 && !init.2
+
+        // Render initial frame so pending invalidation clears cleanly.
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+
+        // EV_TEXT_SCALE and EV_IME are ignored cleanly without polluting input routing.
+        let scale_buf: [u8; 4] = [0u8; 4]
+        let scale_flags = send_android(h, ui.android.EV_TEXT_SCALE, 1000i32, 0i32, 16_000_000u64, scale_buf)
+        assert (scale_flags & ui.android.REQ_BACK) == 0u32
+        let ime_flags = send_android(h, ui.android.EV_IME, 0i32, 0i32, 17_000_000u64, scale_buf)
+        assert (ime_flags & ui.android.REQ_BACK) == 0u32
+
+        // Invalid envelope payload is rejected without marking a frame or loading vault state.
+        let bogus: [u8; 4] = [0x01u8, 0x02u8, 0x03u8, 0x04u8]
+        let bad_env_flags = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_LOAD_ENVELOPE,
+            0i32,
+            20_000_000u64,
+            bogus,
+        )
+        assert (bad_env_flags & ui.android.REQ_WANTS_FRAME) == 0u32
+        assert !read_android_session_state(h).2
+
+        // Valid SSHV envelope loads cleanly and invalidates the surface for repaint.
+        let doc = vault.Document.empty(1_700_000_000i64)?
+        let pass = std.bytes.of_str("android-ext-pass")
+        let env = vault.seal_document(doc, pass.view_of(), vault.KdfConfig.test_fast())?
+        let ok_env_flags = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_LOAD_ENVELOPE,
+            0i32,
+            25_000_000u64,
+            env.view_of(),
+        )
+        assert (ok_env_flags & ui.android.REQ_WANTS_FRAME) != 0u32
+        assert read_android_session_state(h).2
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 30_000_000u64, empty)
+
+        // EXT_SET_SYSTEM_THEME: Dark (no-op) -> Light (flips) -> Light (no-op) -> Dark (flips).
+        let dark_byte: [u8; 1] = [1u8]
+        let light_byte: [u8; 1] = [0u8]
+        let noop_dark = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_SET_SYSTEM_THEME,
+            0i32,
+            35_000_000u64,
+            dark_byte,
+        )
+        assert (noop_dark & ui.android.REQ_WANTS_FRAME) == 0u32
+        assert (noop_dark & ui.android.REQ_SNAPSHOT) == 0u32
+
+        let to_light = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_SET_SYSTEM_THEME,
+            0i32,
+            40_000_000u64,
+            light_byte,
+        )
+        assert (to_light & ui.android.REQ_WANTS_FRAME) != 0u32
+        assert (to_light & ui.android.REQ_SNAPSHOT) != 0u32
+        let light_state = read_android_session_state(h)
+        assert !light_state.0 && !light_state.1
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 45_000_000u64, empty)
+
+        // Empty payload also decodes as Light (is_dark == false), so it is a no-op in Light mode.
+        let noop_light = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_SET_SYSTEM_THEME,
+            0i32,
+            50_000_000u64,
+            empty,
+        )
+        assert (noop_light & ui.android.REQ_WANTS_FRAME) == 0u32
+        assert !read_android_session_state(h).0
+
+        // Flip back to Dark via EXT_SET_SYSTEM_THEME.
+        let to_dark = send_android(
+            h,
+            ui.android.EV_EXTERNAL,
+            EXT_SET_SYSTEM_THEME,
+            0i32,
+            55_000_000u64,
+            dark_byte,
+        )
+        assert (to_dark & ui.android.REQ_WANTS_FRAME) != 0u32
+        assert (to_dark & ui.android.REQ_SNAPSHOT) != 0u32
+        let dark_state = read_android_session_state(h)
+        assert dark_state.0 && dark_state.1
+
+        // Unknown external codes are ignored cleanly.
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 60_000_000u64, empty)
+        let unk = send_android(h, ui.android.EV_EXTERNAL, 99i32, 0i32, 65_000_000u64, dark_byte)
+        assert (unk & ui.android.REQ_WANTS_FRAME) == 0u32
+
+        assert close_session(h)
+    }
+}
+
+test "Android EV_ACCESS projects lock screen accessibility tree and clears cleanly on disable" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
+
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+
+        // Before EV_ACCESS is enabled, reader export returns 0 bytes.
+        let zero_buf: [u8; 0] = []
+        assert write_android_reader(h, mut zero_buf) == 0u64
+        assert write_android_reader(0u64, mut zero_buf) == 0u64
+
+        // Enabling EV_ACCESS requests a frame and populates the reader tree on EV_TICK.
+        let en_flags = send_android(h, ui.android.EV_ACCESS, 1i32, 0i32, 20_000_000u64, empty)
+        assert (en_flags & ui.android.REQ_WANTS_FRAME) != 0u32
+        assert write_android_reader(h, mut zero_buf) == 0u64
+
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 25_000_000u64, empty)
+        let need = write_android_reader(h, mut zero_buf)
+        assert need > 12u64
+
+        // Short buffer returns required length without trapping or truncating silently.
+        let short_buf: [u8; 4] = [0u8; 4]
+        assert write_android_reader(h, mut short_buf) == need
+
+        let reader_buf: Vec<u8> = Vec.filled(need, 0u8)
+        let reader_slice = reader_buf.items.slice_mut(0u64, need)
+        assert write_android_reader(h, mut reader_slice) == need
+        assert bytes_contain_utf8(reader_buf.view_of(), "New Vault")
+        assert bytes_contain_utf8(reader_buf.view_of(), "Create Vault")
+
+        // Disabling EV_ACCESS discards the cached projection and reports 0 bytes.
+        let _ = send_android(h, ui.android.EV_ACCESS, 0i32, 0i32, 30_000_000u64, empty)
+        assert write_android_reader(h, mut zero_buf) == 0u64
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 35_000_000u64, empty)
+        assert write_android_reader(h, mut zero_buf) == 0u64
+
+        assert close_session(h)
+    }
+}
+
+test "Android EV_ACCESS_ACTION SET_TEXT focuses and replaces field contents cleanly without duplication" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, vault.Crypto.Dev, ui.WindowHost } {
+        let empty: [u8; 0] = []
+        let h = open_session(empty, vault.KdfConfig.test_fast())
+        assert h != 0u64
+
+        let _ = send_android(h, ui.engine.EV_RESIZE, dp16(360.0), dp16(780.0), 10_000_000u64, empty)
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 15_000_000u64, empty)
+
+        let pass_id = ui.key("root_stack")
+            .child("locked_scroll")
+            .child("lock_card")
+            .child("lock_body")
+            .child("pass_field")
+
+        // SET_TEXT directly on an unfocused field focuses it and sets the text cleanly.
+        let s1 = std.bytes.of_str("alpha")
+        let req1 = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 20_000_000u64, s1.view_of())
+        assert (req1 & ui.android.REQ_WANTS_KEYBOARD) != 0u32
+        assert read_android_pass_and_unlock(h).0 == "alpha"
+
+        // Consecutive SET_TEXT calls replace the full value without duplicating prior characters.
+        let s2 = std.bytes.of_str("alpha-beta")
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 25_000_000u64, s2.view_of())
+        assert read_android_pass_and_unlock(h).0 == "alpha-beta"
+
+        let s3 = std.bytes.of_str("secret-123")
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 30_000_000u64, s3.view_of())
+        assert read_android_pass_and_unlock(h).0 == "secret-123"
+
+        // Empty SET_TEXT clears the field cleanly.
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 35_000_000u64, empty)
+        assert read_android_pass_and_unlock(h).0 == ""
+
+        // Re-set a passphrase, then verify invalid UTF-8 and unknown target IDs are ignored safely.
+        let s4 = std.bytes.of_str("final-pass")
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 40_000_000u64, s4.view_of())
+        assert read_android_pass_and_unlock(h).0 == "final-pass"
+
+        let bad_utf8: [u8; 2] = [0xffu8, 0xfeu8]
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, pass_id, 45_000_000u64, bad_utf8)
+        assert read_android_pass_and_unlock(h).0 == "final-pass"
+
+        let bogus_id = ui.key("nonexistent_field")
+        let s5 = std.bytes.of_str("should-ignore")
+        let _ = send_android_access_action(h, ui.android.SET_TEXT, bogus_id, 50_000_000u64, s5.view_of())
+        assert read_android_pass_and_unlock(h).0 == "final-pass"
+
+        // SCROLL_FORWARD / SCROLL_BACKWARD on the scroll container are handled safely.
+        let scroll_id = ui.key("root_stack").child("locked_scroll")
+        let _ = send_android_access_action(h, ui.android.SCROLL_FORWARD, scroll_id, 55_000_000u64, empty)
+        let _ = send_android_access_action(h, ui.android.SCROLL_BACKWARD, scroll_id, 60_000_000u64, empty)
+        assert read_android_pass_and_unlock(h).0 == "final-pass"
+
+        // Pressing unlock_submit via EV_A11Y_ACTION still flows through normal routing and unlocks.
+        let _ = send_android(h, ui.engine.EV_TICK, 0i32, 0i32, 65_000_000u64, empty)
+        let submit_id = ui.key("root_stack")
+            .child("locked_scroll")
+            .child("lock_card")
+            .child("lock_body")
+            .child("unlock_submit")
+        let sub_lo = (submit_id.bits & 0xffffffffu64).to_u32().to_i32()
+        let sub_hi = (submit_id.bits >> 32u64).to_u32().to_i32()
+        let _ = dispatch_android_event(
+            h,
+            ui.engine.EV_A11Y_ACTION,
+            ui.engine.A11Y_ACT_PRESS,
+            sub_lo,
+            sub_hi,
+            70_000_000u64,
+            false,
+            empty,
+        )
+        let unlocked = read_android_pass_and_unlock(h)
+        assert unlocked.1
+        assert unlocked.0 == ""
 
         assert close_session(h)
     }

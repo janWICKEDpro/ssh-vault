@@ -1,6 +1,7 @@
 package dev.sshvault
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
@@ -11,11 +12,13 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
+import java.lang.reflect.Field
 
 /**
  * Material 3 edge-to-edge Android Activity hosting Blood's Vulkan-backed `org.bloodlang.ui.BloodView`
@@ -26,6 +29,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: VaultPlatformBridge
     private lateinit var rootContainer: FrameLayout
     private var bloodView: View? = null
+    private var bloodViewTokenField: Field? = null
+    private var bloodViewToken: Long = 0L
+    private var envelopeDeliveredToView: Boolean = false
     private var placeholderLabel: TextView? = null
     private var sessionHandle: Long = 0L
     private var lastAppliedDark: Boolean? = null
@@ -42,7 +48,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
 
         VaultNative.ensureLoaded()
 
@@ -67,6 +75,10 @@ class MainActivity : AppCompatActivity() {
 
         if (mountedBloodView != null) {
             mountedBloodView.id = R.id.blood_surface
+            val initialSnap = savedInstanceState?.getByteArray(KEY_SNAPSHOT) ?: loadPersistedSnapshot()
+            if (initialSnap != null && initialSnap.isNotEmpty()) {
+                seedBloodViewRestoredSnapshot(mountedBloodView, initialSnap)
+            }
             rootContainer.addView(
                 mountedBloodView,
                 FrameLayout.LayoutParams(
@@ -130,14 +142,55 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         flushPendingActionsAndSnapshot()
         stopFramePump()
-        if (sessionHandle != 0L) {
+        if (bloodView == null && sessionHandle != 0L) {
             VaultNative.close(sessionHandle)
-            sessionHandle = 0L
         }
+        sessionHandle = 0L
+        bloodViewToken = 0L
         super.onDestroy()
     }
 
+    @VisibleForTesting
+    internal fun activeSessionHandleForTest(): Long = sessionHandle
+
+    @VisibleForTesting
+    internal fun isBloodViewMountedForTest(): Boolean = bloodView != null
+
+    private fun ensureBloodViewSessionAttached() {
+        val view = bloodView ?: return
+        val token = try {
+            val field = bloodViewTokenField ?: view.javaClass.getDeclaredField("token").also {
+                it.isAccessible = true
+                bloodViewTokenField = it
+            }
+            field.getLong(view)
+        } catch (_: Throwable) {
+            return
+        }
+        if (token == 0L) {
+            bloodViewToken = 0L
+            sessionHandle = 0L
+            return
+        }
+        if (token != bloodViewToken || sessionHandle == 0L) {
+            val h = VaultNative.viewHandle(token)
+            if (h != 0L) {
+                bloodViewToken = token
+                sessionHandle = h
+                if (!envelopeDeliveredToView) {
+                    envelopeDeliveredToView = true
+                    bridge.loadStoredEnvelope()?.let { raw ->
+                        postBloodEvent(VaultNative.EXT_LOAD_ENVELOPE, raw)
+                        requestSurfaceFrame()
+                    }
+                }
+                updateSystemBarContrast(VaultNative.isDark(h))
+            }
+        }
+    }
+
     private fun flushPendingActionsAndSnapshot() {
+        ensureBloodViewSessionAttached()
         if (sessionHandle == 0L) return
         bridge.drainActions(sessionHandle, maxBatch = Int.MAX_VALUE)
         VaultNative.snapshot(sessionHandle)?.let { bytes ->
@@ -185,6 +238,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun drainPlatformActionsAndTheme() {
+        ensureBloodViewSessionAttached()
         if (sessionHandle == 0L) return
         bridge.drainActions(sessionHandle)
         val activeDark = VaultNative.isDark(sessionHandle)
@@ -194,6 +248,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySystemNightMode(systemDark: Boolean) {
+        if (bloodView != null) {
+            postBloodEvent(
+                VaultNative.EXT_SET_SYSTEM_THEME,
+                byteArrayOf(if (systemDark) 1 else 0),
+            )
+            requestSurfaceFrame()
+            val activeDark = if (sessionHandle != 0L) {
+                VaultNative.isDark(sessionHandle)
+            } else {
+                systemDark
+            }
+            updateSystemBarContrast(activeDark)
+            return
+        }
         val activeDark = if (sessionHandle != 0L) {
             val changed = VaultNative.setSystemTheme(sessionHandle, systemDark)
             if (changed) {
@@ -229,6 +297,31 @@ class MainActivity : AppCompatActivity() {
         if (bloodView == null) {
             rootContainer.setBackgroundColor(if (isDark) COLOR_OBSIDIAN_BG else COLOR_PORCELAIN_BG)
             placeholderLabel?.setTextColor(if (isDark) COLOR_OBSIDIAN_TEXT else COLOR_PORCELAIN_TEXT)
+        }
+    }
+
+    private fun seedBloodViewRestoredSnapshot(view: View, snapshot: ByteArray) {
+        try {
+            val field = view.javaClass.getDeclaredField("restored")
+            field.isAccessible = true
+            field.set(view, snapshot)
+        } catch (_: Throwable) {
+            // BloodView will fall back to fresh default state when restored is absent.
+        }
+    }
+
+    private fun postBloodEvent(code: Int, data: ByteArray?): Boolean {
+        val view = bloodView ?: return false
+        return try {
+            val method = view.javaClass.getMethod(
+                "postEvent",
+                Int::class.javaPrimitiveType,
+                ByteArray::class.java,
+            )
+            (method.invoke(view, code, data) as? Boolean) ?: false
+        } catch (err: Throwable) {
+            Log.w(TAG, "Failed posting external event $code to BloodView", err)
+            false
         }
     }
 

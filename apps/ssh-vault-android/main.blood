@@ -6,6 +6,10 @@
 namespace ssh_vault_android
 
 priv const EDITOR_MAX_BYTES: u32 = 256u32
+/// `ui.android.EV_EXTERNAL` code injecting persisted encrypted `SSHV` vault bytes on the render thread.
+pub const EXT_LOAD_ENVELOPE: i32 = 1i32
+/// `ui.android.EV_EXTERNAL` code syncing Android system Dark/Light mode (`text[0] != 0` => Dark).
+pub const EXT_SET_SYSTEM_THEME: i32 = 2i32
 
 /// `ui.App` wrapper around `vault.ui.Model` so `ui.android.Surface.step` + `overlay` + `show`
 /// can coordinate cleanly with Android's native `BloodEditor` (`EditText`) overlay.
@@ -34,6 +38,8 @@ priv struct Session {
     editor_sel: ui.FieldSelection = ui.FieldSelection {},
     editor_text: str = "",
     native_editor_active: bool = false,
+    reader_on: bool = false,
+    reader_bytes: Vec<u8> = [],
 }
 
 priv fn open_session(snapshot: [u8], kdf: vault.KdfConfig) -> u64 {
@@ -283,6 +289,54 @@ priv fn dispatch_text_if_ime(
     true
 }
 
+priv fn handle_external_event(mut s: Session, code: i32, text: [u8]) {
+    if code == EXT_LOAD_ENVELOPE {
+        if s.app.model.load_envelope_bytes(text) {
+            s.surface.inner.window.invalidate()
+        }
+        return
+    }
+    if code == EXT_SET_SYSTEM_THEME {
+        let is_dark = text.len() > 0u64 && text[0u64] != 0u8
+        if s.app.model.set_system_dark(is_dark) {
+            s.surface.inner.shell.core.theme = s.app.model.ui_theme()
+            s.surface.inner.window.invalidate()
+        }
+    }
+}
+
+priv fn handle_access_action(
+    mut s: Session,
+    ev: ui.engine.HostEvent,
+    text: [u8],
+) {
+    if ev.mods == ui.android.SCROLL_FORWARD || ev.mods == ui.android.SCROLL_BACKWARD {
+        let _ = s.surface.scroll_page(ev)
+        return
+    }
+    if ev.mods == ui.android.SET_TEXT {
+        let id = ui.engine.a11y_event_id(ev)
+        if id.is_none() { return }
+        let .Some(f) = ui.engine.current_field(s.surface.inner.window, id) else { return }
+        if !(f.kind is .SingleLine) || f.read_only { return }
+        let utf8 = std.text.from_utf8_slice(text) catch {
+            std.Malformed { .. } => return
+        }
+        if s.surface.inner.window.eph.focus != id {
+            s.surface.inner.window.input_with(
+                mut s.app.model,
+                .Focus { id },
+                vault.ui.draw,
+                vault.ui.on,
+            )
+        }
+        if s.surface.inner.window.eph.focus == id {
+            replace_focused_field(mut s, utf8, ev.t_ns)
+            sync_editor_tracking(mut s)
+        }
+    }
+}
+
 priv fn route_event(
     mut s: Session,
     kind: u32,
@@ -300,6 +354,24 @@ priv fn route_event(
     }
     if kind == ui.android.EV_EDGES {
         apply_edges(mut s, text)
+        return
+    }
+    if kind == ui.android.EV_TEXT_SCALE || kind == ui.android.EV_IME {
+        return
+    }
+    if kind == ui.android.EV_EXTERNAL {
+        handle_external_event(mut s, a, text)
+        return
+    }
+    if kind == ui.android.EV_ACCESS {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        s.reader_on = s.surface.reader_enabled(ev)
+        s.reader_bytes.clear()
+        return
+    }
+    if kind == ui.android.EV_ACCESS_ACTION {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        handle_access_action(mut s, ev, text)
         return
     }
     let handled_editor = dispatch_android_editor(mut s, kind, a, b, now_ns, text)
@@ -423,13 +495,15 @@ priv fn dispatch_android_event(
     route_event(mut s, kind, mods, a, b, now_ns, reduce_motion, text)
 
     if kind == ui.engine.EV_TICK {
+        s.surface.step(s.app, handle)
         if s.native_editor_active && !s.editor_field.is_none() {
-            s.surface.step(s.app, handle)
             let _ = s.surface.overlay(s.editor_field)
-            s.surface.show(handle)
-        } else {
-            s.surface.frame_with(s.app.model, handle, vault.ui.draw)
         }
+        if s.reader_on {
+            let no_actions: [ui.android.ReaderAction; 0] = []
+            s.reader_bytes = s.surface.project_reader(no_actions)
+        }
+        s.surface.show(handle)
         sync_editor_tracking(mut s)
     }
 
@@ -497,6 +571,25 @@ priv fn write_android_editor(handle: u64, mut out: [u8]) -> u64 {
 pub fn blood_android_editor(handle: u64, mut out: [u8]) -> u64 {
     let len = out.len()
     write_android_editor(handle, mut out[0u64..len])
+}
+
+priv fn write_android_reader(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<Session>(handle) else { return 0u64 }
+    defer { std.hot.box_put<Session>(handle, move s) }
+
+    if !s.reader_on || s.reader_bytes.is_empty() { return 0u64 }
+    let needed = s.reader_bytes.len()
+    if out.len() < needed { return needed }
+    let _ = std.slice.copy_bytes(mut out, s.reader_bytes.view_of())
+    needed
+}
+
+/// Exports the latest Android accessibility tree projection for `BloodView`'s
+/// `BloodAccessibility` virtual node provider. Pass an empty slice to query the byte count.
+@export("blood_android_reader")
+pub fn blood_android_reader(handle: u64, mut out: [u8]) -> u64 {
+    let len = out.len()
+    write_android_reader(handle, mut out[0u64..len])
 }
 
 /// Serializes safe display/vault state for Android Activity recreation.

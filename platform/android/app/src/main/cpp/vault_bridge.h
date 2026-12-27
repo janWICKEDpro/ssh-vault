@@ -28,9 +28,11 @@ extern "C" {
 #define BLOOD_ANDROID_EV_KEY_UP      18u
 #define BLOOD_ANDROID_EV_EDGES       257u
 #define BLOOD_ANDROID_EV_PINCH       259u
-#define BLOOD_ANDROID_EV_EDIT        260u
-#define BLOOD_ANDROID_EV_SUBMIT      261u
-#define BLOOD_ANDROID_EV_EXTERNAL    265u
+#define BLOOD_ANDROID_EV_EDIT          260u
+#define BLOOD_ANDROID_EV_SUBMIT        261u
+#define BLOOD_ANDROID_EV_ACCESS        263u
+#define BLOOD_ANDROID_EV_ACCESS_ACTION 264u
+#define BLOOD_ANDROID_EV_EXTERNAL      265u
 #define BLOOD_ANDROID_EV_TEXT_SCALE  266u
 #define BLOOD_ANDROID_EV_BACK        267u
 #define BLOOD_ANDROID_EV_IME         268u
@@ -48,6 +50,7 @@ extern "C" {
 // Core `AndroidApp.h` lifecycle & wire-event entry points.
 uint64_t blood_android_open(const uint8_t *snapshot, size_t snapshot_len);
 bool blood_android_close(uint64_t handle);
+uint64_t blood_android_view_handle(int64_t token);
 uint32_t blood_android_event(
     uint64_t handle,
     uint32_t kind,
@@ -75,6 +78,7 @@ const char *blood_last_trap_msg(void);
 // Function pointer typedefs for runtime `dlopen`/`dlsym` resolution in `vault_jni.c`.
 typedef uint64_t (*blood_android_open_fn)(const uint8_t *snapshot, size_t snapshot_len);
 typedef bool (*blood_android_close_fn)(uint64_t handle);
+typedef uint64_t (*blood_android_view_handle_fn)(int64_t token);
 typedef uint64_t (*blood_android_snapshot_fn)(uint64_t handle, uint8_t *out, size_t cap);
 typedef bool (*blood_android_set_system_theme_fn)(uint64_t handle, bool is_dark);
 typedef bool (*blood_android_is_dark_fn)(uint64_t handle);

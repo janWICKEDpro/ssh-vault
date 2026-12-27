@@ -9,6 +9,9 @@ import android.util.Log
 object VaultNative {
     private const val TAG = "VaultNative"
 
+    const val EXT_LOAD_ENVELOPE = 1
+    const val EXT_SET_SYSTEM_THEME = 2
+
     @Volatile
     private var jniBridgeLoaded: Boolean = false
 
@@ -58,6 +61,12 @@ object VaultNative {
         return nativeClose(handle)
     }
 
+    /** Resolves a `BloodView` native token to its underlying Blood `Session` handle. */
+    fun viewHandle(token: Long): Long {
+        if (!jniBridgeLoaded || token == 0L) return 0L
+        return nativeViewHandle(token)
+    }
+
     fun snapshot(handle: Long): ByteArray? {
         if (!jniBridgeLoaded || handle == 0L) return null
         return nativeSnapshot(handle)
@@ -96,6 +105,9 @@ object VaultNative {
 
     @JvmStatic
     private external fun nativeClose(handle: Long): Boolean
+
+    @JvmStatic
+    private external fun nativeViewHandle(token: Long): Long
 
     @JvmStatic
     private external fun nativeSnapshot(handle: Long): ByteArray?

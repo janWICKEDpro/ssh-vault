@@ -24,6 +24,7 @@ typedef struct {
     void *lib;
     blood_android_open_fn open_fn;
     blood_android_close_fn close_fn;
+    blood_android_view_handle_fn view_handle_fn;
     blood_android_snapshot_fn snapshot_fn;
     blood_android_set_system_theme_fn set_system_theme_fn;
     blood_android_is_dark_fn is_dark_fn;
@@ -69,6 +70,7 @@ static bool ensure_vault_symbols(void) {
     g_syms.lib = lib;
     resolve_symbol(lib, "blood_android_open", &g_syms.open_fn);
     resolve_symbol(lib, "blood_android_close", &g_syms.close_fn);
+    resolve_symbol(lib, "blood_android_view_handle", &g_syms.view_handle_fn);
     resolve_symbol(lib, "blood_android_snapshot", &g_syms.snapshot_fn);
     resolve_symbol(lib, "blood_android_set_system_theme", &g_syms.set_system_theme_fn);
     resolve_symbol(lib, "blood_android_is_dark", &g_syms.is_dark_fn);
@@ -174,6 +176,16 @@ Java_dev_sshvault_VaultNative_nativeClose(JNIEnv *env, jclass clazz, jlong handl
     bool closed = g_syms.close_fn((uint64_t)handle);
     log_trap_if_any("blood_android_close");
     return closed ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_sshvault_VaultNative_nativeViewHandle(JNIEnv *env, jclass clazz, jlong token) {
+    (void)env;
+    (void)clazz;
+    if (token == 0 || !ensure_vault_symbols() || g_syms.view_handle_fn == NULL) {
+        return 0;
+    }
+    return (jlong)g_syms.view_handle_fn((int64_t)token);
 }
 
 JNIEXPORT jbyteArray JNICALL
